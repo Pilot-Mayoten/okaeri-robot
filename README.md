@@ -118,6 +118,19 @@ Pi の Wi-Fi を15分だけ切るには、Pi 本体のターミナルで次を�
 sudo sh -c 'nmcli radio wifi off; sleep 900; nmcli radio wifi on'
 ```
 
+### iPhone が見えない時間を測る
+
+iPhone は、画面を消して眠ると、ping に応答しなくなります。「不在」と判定される `away_threshold_sec` (10分) に対して、実際に見えない時間にどれだけ余裕があるかを、ログから集計できます。
+
+```bash
+python3 -m okaeri --report
+```
+
+`ABSENT` が続いた時間が長い順に出て、閾値までの余裕も分かります。余裕が少ないときは、`config.toml` で次を調整します。
+
+- `poll_interval_sec` を小さくする (例: 5)。iPhone が一瞬だけ起きたときを、拾いやすくなります
+- `away_threshold_sec` を大きくする。ただし、その時間より短い外出では、帰宅しても喋らなくなります
+
 ## 制限と注意
 
 - **iPhone の IP が変わると、検知できなくなります。** 共用回線などでルーターの DHCP 予約ができない場合、IP は固定されません。`--probe` が `ABSENT` になったら、iPhone の「IPアドレス」を確認して、`config.toml` の `phone_ip` を書き換えてください。

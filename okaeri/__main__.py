@@ -3,6 +3,7 @@
   python3 -m okaeri --probe         今の iPhone の見え方を1回だけ確認する
                                     終了コード: 0=PRESENT 1=ABSENT 2=UNKNOWN(ネットワーク断) 3=設定エラー
   python3 -m okaeri --test-sound    挨拶を1回だけ再生する
+  python3 -m okaeri --report        iPhone が見えなかった時間を、ログから集計する
 """
 
 from __future__ import annotations
@@ -10,11 +11,13 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from datetime import datetime
 
 from . import __version__
 from .app import run, setup_logging
 from .config import ConfigError, load_config
 from .detector import Observation, PingDetector
+from .report import parse, read_log_lines, render
 from .speaker import Speaker
 
 
@@ -45,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", help="設定ファイルのパス (省略時はリポジトリ直下の config.toml)")
     ap.add_argument("--probe", action="store_true", help="iPhone の見え方を1回確認して終了")
     ap.add_argument("--test-sound", action="store_true", help="挨拶を1回再生して終了")
+    ap.add_argument("--report", action="store_true", help="ログから、iPhone が見えなかった時間を集計して終了")
     ap.add_argument("-v", "--verbose", action="store_true", help="詳細ログ")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
@@ -54,6 +58,14 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"設定エラー: {e}", file=sys.stderr)
         return 3
+
+    if args.report:
+        if not cfg.log_file:
+            print("log_file が空なので、集計できません。config.toml で log_file を設定してください", file=sys.stderr)
+            return 3
+        events = parse(read_log_lines(cfg.log_file))
+        print(render(events, datetime.now(), cfg.away_threshold_sec))
+        return 0
 
     if shutil.which("ping") is None:
         print("ping コマンドがありません: sudo apt install iputils-ping", file=sys.stderr)
