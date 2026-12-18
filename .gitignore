@@ -1,0 +1,6 @@
+# 実設定 (固定IP・SSID等) はコミットしない。サンプルのみ置く
+config.toml
+config.json
+.env
+__pycache__/
+*.pyc
