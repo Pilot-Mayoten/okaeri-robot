@@ -1,0 +1,122 @@
+"""監視ループ。観測 -> 状態遷移 -> 帰宅時だけ on_arrive_home()。"""
+
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import signal
+import sys
+import threading
+import time
+from typing import Callable
+
+from .config import Config
+from .detector import Observation, PingDetector
+from .speaker import Speaker
+from .tracker import Event, State, Tracker
+
+log = logging.getLogger("okaeri")
+
+
+def setup_logging(cfg: Config, verbose: bool = False) -> None:
+    log.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if cfg.log_file:
+        # ログが無限に増えないよう、サイズで切り替えて古いものを捨てる
+        handlers.append(
+            logging.handlers.RotatingFileHandler(
+                cfg.log_file,
+                maxBytes=cfg.log_max_bytes,
+                backupCount=cfg.log_backup_count,
+                encoding="utf-8",
+            )
+        )
+    log.handlers.clear()
+    for h in handlers:
+        h.setFormatter(fmt)
+        log.addHandler(h)
+
+
+class Monitor:
+    def __init__(
+        self,
+        cfg: Config,
+        detector: PingDetector,
+        tracker: Tracker,
+        on_arrive_home: Callable[[], None],
+    ):
+        self.cfg = cfg
+        self.detector = detector
+        self.tracker = tracker
+        self.on_arrive_home = on_arrive_home
+        self._last_obs: Observation | None = None
+        self._settle_deadline: float | None = None
+
+    def step(self, now: float) -> Event | None:
+        obs = self.detector.observe()
+        if obs is not self._last_obs:
+            log.info("観測: %s", obs.value)
+            self._last_obs = obs
+
+        # 起動直後は、iPhone がスリープ中で ping を取りこぼしただけの可能性がある。
+        # 初期状態が決まるまでは、ネットワークが生きてから startup_settle_sec の間、
+        # 「見えない」を結論にせず、見えるのを待つ (再起動で誤って喋らないため)。
+        if self.tracker.state is None and obs is not Observation.UNKNOWN:
+            if self._settle_deadline is None:
+                self._settle_deadline = now + self.cfg.startup_settle_sec
+            if obs is Observation.ABSENT and now < self._settle_deadline:
+                return None
+
+        event = self.tracker.update(obs, now)
+        if event is Event.INITIAL_HOME:
+            log.info("初期状態: HOME (在宅)。喋りません")
+        elif event is Event.INITIAL_AWAY:
+            log.info("初期状態: AWAY (不在)。喋りません")
+        elif event is Event.WENT_AWAY:
+            log.info("不在と判定しました (次に iPhone が戻ったら帰宅として喋ります)")
+        elif event is Event.ARRIVED:
+            log.info("帰宅を検知しました")
+            try:
+                self.on_arrive_home()
+            except Exception:
+                log.exception("帰宅時の処理で例外が出ました (監視は続けます)")
+        return event
+
+
+def run(cfg: Config, verbose: bool = False) -> int:
+    setup_logging(cfg, verbose)
+    log.info("おかえりロボ起動 (phone_ip=%s)", cfg.phone_ip)
+
+    speaker = Speaker(cfg)
+
+    def on_arrive_home() -> None:
+        speaker.say()
+        # v2: ここに照明・エアコンの赤外線操作を足す
+
+    monitor = Monitor(
+        cfg,
+        PingDetector(
+            cfg.phone_ip,
+            cfg.network_check_host,
+            attempts=cfg.ping_attempts,
+            timeout_sec=cfg.ping_timeout_sec,
+        ),
+        Tracker(cfg.away_threshold_sec, cfg.arrive_confirm_count),
+        on_arrive_home,
+    )
+
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+
+    while not stop.is_set():
+        try:
+            monitor.step(time.monotonic())
+        except Exception:
+            # 1回の失敗で止めない。状態は変えずに次の周期へ
+            log.exception("監視中に例外が出ました (次の周期で再試行します)")
+        stop.wait(cfg.poll_interval_sec)
+
+    log.info("停止します")
+    return 0

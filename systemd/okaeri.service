@@ -1,0 +1,21 @@
+# scripts/install.sh が __USER__ と __INSTALL_DIR__ を置き換えて
+# /etc/systemd/system/okaeri.service に入れる。直接コピーしないこと。
+[Unit]
+Description=おかえりロボ (iPhone の帰宅を検知して喋る)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+SupplementaryGroups=audio
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=/usr/bin/python3 -m okaeri
+# 異常終了したら自動で再起動する
+Restart=always
+RestartSec=10
+# ログが途切れず見えるように、Python の出力を溜めない
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

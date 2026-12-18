@@ -1,0 +1,136 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from okaeri.config import Config, ConfigError, load_config
+from okaeri.speaker import Speaker
+
+
+def write(tmp, text):
+    p = Path(tmp) / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+class ConfigTest(unittest.TestCase):
+    def test_example_config_loads(self):
+        root = Path(__file__).resolve().parent.parent
+        cfg = load_config(root / "config.example.toml")
+        self.assertEqual(cfg.away_threshold_sec, 600)
+        self.assertEqual(cfg.poll_interval_sec, 20)
+        self.assertEqual(cfg.arrive_confirm_count, 2)
+        self.assertEqual(cfg.greeting_text, "おかえりなさい！")
+
+    def test_minimal_config_and_relative_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(write(tmp, 'phone_ip = "192.168.151.1"\n'))
+            self.assertEqual(cfg.audio_file, str(Path(tmp).resolve() / "okaeri.mp3"))
+            self.assertEqual(cfg.log_file, str(Path(tmp).resolve() / "okaeri.log"))
+
+    def test_missing_file(self):
+        with self.assertRaises(ConfigError):
+            load_config("/nonexistent/config.toml")
+
+    def test_missing_phone_ip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write(tmp, "poll_interval_sec = 20\n"))
+
+    def test_typo_key_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ConfigError, "phone_ipp"):
+                load_config(write(tmp, 'phone_ip = "192.168.1.5"\nphone_ipp = 1\n'))
+
+    def test_bad_values(self):
+        bad = [
+            'phone_ip = "not-an-ip"',
+            'phone_ip = "fe80::1"',
+            'phone_ip = "192.168.1.5"\nvolume_percent = 150',
+            'phone_ip = "192.168.1.5"\npoll_interval_sec = 0',
+            'phone_ip = "192.168.1.5"\narrive_confirm_count = 0',
+            'phone_ip = "192.168.1.5"\nnetwork_check_host = "router"',
+            'phone_ip = "192.168.1.5"\ngreeting_text = " "',
+            'phone_ip = "192.168.1.5"\npoll_interval_sec = "fast"',
+            'phone_ip = "192.168.1.5"\narrive_confirm_count = 2.5',
+            'phone_ip = "192.168.1.5"\nvolume_percent = true',
+            'phone_ip = 12345',
+            'phone_ip = ',
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in bad:
+                with self.subTest(text=text), self.assertRaises(ConfigError):
+                    load_config(write(tmp, text + "\n"))
+
+
+class FakeRun:
+    """subprocess.run の代わり。呼ばれたコマンドを記録し、fail に含まれる名前は失敗させる。"""
+
+    def __init__(self, fail=(), missing=()):
+        self.calls = []
+        self.fail = set(fail)
+        self.missing = set(missing)
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        if cmd[0] in self.missing:
+            raise FileNotFoundError(cmd[0])
+        if cmd[0] in self.fail:
+            raise subprocess.CalledProcessError(1, cmd, stderr=b"boom")
+        return subprocess.CompletedProcess(cmd, 0)
+
+
+class SpeakerTest(unittest.TestCase):
+    def cfg(self, tmp, with_mp3=True, **kw):
+        mp3 = Path(tmp) / "okaeri.mp3"
+        if with_mp3:
+            mp3.write_bytes(b"x")
+        jt = Path(tmp) / "jtalk"
+        jt.write_text("x")
+        return Config(
+            phone_ip="192.168.1.5", audio_file=str(mp3),
+            open_jtalk_dict=str(jt), open_jtalk_voice=str(jt), volume_percent=70, **kw,
+        )
+
+    def test_plays_mp3_on_headphones_after_setting_volume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = FakeRun()
+            self.assertTrue(Speaker(self.cfg(tmp), run).say())
+        names = [c[0] for c in run.calls]
+        self.assertEqual(names, ["amixer", "mpg123"])
+        self.assertIn("70%", run.calls[0])
+        self.assertIn("plughw:CARD=Headphones,DEV=0", run.calls[1])
+
+    def test_falls_back_to_tts_when_no_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = FakeRun()
+            self.assertTrue(Speaker(self.cfg(tmp, with_mp3=False), run).say())
+        self.assertEqual([c[0] for c in run.calls], ["amixer", "open_jtalk", "aplay"])
+
+    def test_falls_back_to_tts_when_player_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = FakeRun(fail={"mpg123"})
+            self.assertTrue(Speaker(self.cfg(tmp), run).say())
+        self.assertIn("open_jtalk", [c[0] for c in run.calls])
+
+    def test_volume_failure_does_not_block_playback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = FakeRun(missing={"amixer"})
+            self.assertTrue(Speaker(self.cfg(tmp), run).say())
+
+    def test_returns_false_when_nothing_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = FakeRun(missing={"mpg123", "open_jtalk"})
+            self.assertFalse(Speaker(self.cfg(tmp), run).say())
+
+    def test_tts_temp_file_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = set(os.listdir(tempfile.gettempdir()))
+            Speaker(self.cfg(tmp, with_mp3=False), FakeRun()).say()
+            after = set(os.listdir(tempfile.gettempdir()))
+        self.assertEqual({f for f in after - before if f.startswith("okaeri-")}, set())
+
+
+if __name__ == "__main__":
+    unittest.main()

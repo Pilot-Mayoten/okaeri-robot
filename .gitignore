@@ -4,3 +4,5 @@ config.json
 .env
 __pycache__/
 *.pyc
+okaeri.log
+okaeri.log.*

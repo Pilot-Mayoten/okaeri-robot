@@ -1,0 +1,72 @@
+# おかえりロボ 設定ファイル (サンプル)
+#
+# 使い方: このファイルを config.toml にコピーして、phone_ip を書き換える。
+#   cp config.example.toml config.toml
+# config.toml は .gitignore に入っていて、リポジトリには上がらない。
+# 変更したら、サービスを再起動する: sudo systemctl restart okaeri
+
+# ===== 検知 =====
+
+# iPhone の自宅 Wi-Fi での IPv4 アドレス (必須)。
+# iPhone の「設定 > Wi-Fi > 自宅Wi-Fiの ⓘ > IPアドレス」で確認する。
+# 「ルーター」の欄の数字ではない。ルーターで固定 (DHCP予約) できない環境では、
+# 変わっていないか時々確認すること。変わったら、ここを書き換える。
+phone_ip = "192.168.1.50"
+
+# ネットワーク自体が生きているかを確認する相手 (ルーター) の IPv4 アドレス。
+# 空 ("") なら、既定のゲートウェイを自動で使う。
+# ここに届かない間は「ネットワーク断」とみなし、不在とは判定しない。
+network_check_host = ""
+
+# 何秒ごとに確認するか
+poll_interval_sec = 20
+
+# iPhone が連続してこの秒数見えなかったら「不在」と判定する (600 = 10分)。
+# iPhone のスリープ中の Wi-Fi 切断を、不在と間違えないための猶予。
+away_threshold_sec = 600
+
+# 不在から戻ったとき、この回数連続で見えたら「帰宅」と確定する (誤検知防止)
+arrive_confirm_count = 2
+
+# 起動直後に、初期状態を決めるまで「見えない」を待つ秒数。
+# iPhone がスリープ中で、Pi の再起動直後に応答を取りこぼしても、
+# 「不在から帰宅した」と間違えて喋らないための猶予。
+startup_settle_sec = 60
+
+# 1回の確認で、iPhone に ping を試す回数と、1回あたりの待ち秒数
+ping_attempts = 3
+ping_timeout_sec = 2
+
+# ===== 音声 =====
+
+# 帰宅時に喋る文言。音声ファイルが無いとき、読み上げ (Open JTalk) で使う。
+greeting_text = "おかえりなさい！"
+
+# 再生する音声ファイル。相対パスは、この設定ファイルのあるフォルダ基準。
+# ファイルが無い場合は、greeting_text を Open JTalk で読み上げる。
+audio_file = "okaeri.mp3"
+
+# 音声の出力先 (ALSA デバイス名)。Pi の 3.5mm ジャックに固定する。
+# 一覧は `aplay -L` で見られる。
+audio_device = "plughw:CARD=Headphones,DEV=0"
+
+# 音量 (0〜100)。再生のたびに、下の mixer の音量をこの値にそろえる。
+# 時間帯による音量変更はしない (深夜も同じ音量)。
+volume_percent = 80
+mixer_card = "Headphones"
+mixer_control = "PCM"
+
+# Open JTalk の辞書と音声 (読み上げに使う場合だけ必要)
+open_jtalk_dict = "/var/lib/mecab/dic/open-jtalk/naist-jdic"
+open_jtalk_voice = "/usr/share/hts-voice/nitech-jp-atr503-m001/nitech_jp_atr503_m001.htsvoice"
+
+# ===== ログ =====
+
+# 状態の変化 (HOME/AWAY/帰宅/発声) を日時付きで残すファイル。
+# 相対パスは、この設定ファイルのあるフォルダ基準。空 ("") ならファイルには書かない。
+# (標準出力は常に出る。systemd 下では `journalctl -u okaeri` で見られる)
+log_file = "okaeri.log"
+
+# ログファイルが、このバイト数を超えたら切り替え、古いものを log_backup_count 個だけ残す
+log_max_bytes = 524288
+log_backup_count = 3
