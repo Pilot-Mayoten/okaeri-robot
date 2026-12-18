@@ -74,7 +74,20 @@ E2E (`tests/test_e2e_fake_bins.py`) は、偽の `ping`/`mpg123`/`amixer` を PA
 実機への SSH 接続は必須ではありません。**Pi の端末上で実行するコマンド** と、
 **ファイルを Pi に渡す手段** (SSH の `rsync`、または USB メモリ) を分けて書きます。
 
-### 1. ファイルを PC から Pi へコピーする
+### 1. ファイルを Pi に入れる
+
+**方法A (いちばん簡単): Pi から GitHub を直接 clone する。** Pi がインターネットに繋がっていれば、これだけです
+(リポジトリは public なので認証は不要)。Pi の端末で:
+
+```bash
+sudo apt install -y git
+git clone -b claude/cool-clarke-054i25 https://github.com/Pilot-Mayoten/okaeri-robot.git /tmp/okaeri-robot
+```
+
+(`main` にマージ済みなら `-b ...` は不要です。)
+音声ファイル `okaeri.mp3` だけは git に入っていないので、方法B/C で別に渡します (下の注参照)。
+
+**方法B: PC から SSH (`rsync`) で渡す。**
 
 PC で、リポジトリのルートから (`<user>` と `<pi-host>` は自分の Pi のもの):
 
@@ -83,8 +96,10 @@ rsync -av okaeri config.example.ini systemd <user>@<pi-host>:/tmp/okaeri-robot/
 rsync -av okaeri.mp3 <user>@<pi-host>:/tmp/okaeri-robot/    # 音声ファイルがある場合
 ```
 
-SSH を使わない場合は、`okaeri/` `config.example.ini` `systemd/` `okaeri.mp3` を USB メモリに入れて
-Pi に挿し、Pi の端末で `/tmp/okaeri-robot/` にコピーしてください。以降は Pi の端末で実行します。
+**方法C: USB メモリ。** `okaeri/` `config.example.ini` `systemd/` `okaeri.mp3` を USB メモリに入れて
+Pi に挿し、Pi の端末で `/tmp/okaeri-robot/` にコピーしてください。
+
+以降は Pi の端末で実行します。`okaeri.mp3` は `/tmp/okaeri-robot/okaeri.mp3` に置いてください (手順3でコピーされます)。
 
 ### 2. パッケージと実行ユーザー
 
