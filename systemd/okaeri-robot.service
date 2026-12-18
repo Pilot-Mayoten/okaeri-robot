@@ -1,0 +1,26 @@
+[Unit]
+Description=おかえりロボ v1 (帰宅検知と音声再生)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=okaeri
+Group=okaeri
+# 3.5mm ジャック (ALSA) を使うため audio グループが必要
+SupplementaryGroups=audio
+WorkingDirectory=/opt/okaeri-robot
+ExecStart=/usr/bin/python3 -m okaeri --config /opt/okaeri-robot/config.ini
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# /var/log/okaeri-robot を作成してサービスユーザーに所有させる (config の logging.file の既定先)
+LogsDirectory=okaeri-robot
+
+# 異常終了時は自動再起動する。再起動後は「その時点の在不在」から始まり、喋らない。
+Restart=always
+RestartSec=5
+# 設定ミス (終了コード 78) では再起動を繰り返さない
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=multi-user.target

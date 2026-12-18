@@ -1,6 +1,9 @@
-# 実設定 (固定IP・SSID等) はコミットしない。サンプルのみ置く
+# 実設定 (固定IP・SSID等) はコミットしない。サンプル (config.example.ini) のみ置く
+config.ini
 config.toml
 config.json
 .env
+# 音声ファイル (録音・生成した音声の権利関係が分からないため、public リポジトリには入れない)
+okaeri.mp3
 __pycache__/
 *.pyc
