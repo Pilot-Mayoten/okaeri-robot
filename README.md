@@ -31,25 +31,22 @@ Raspberry Pi で作る「おかえりロボ」。住人が帰宅した時だけ�
 
 以下は Pi 上のターミナルで打ちます (Pi にキーボードとモニターを繋ぐか、SSH で入ります。SSH は必須ではありません)。
 
-### 1. 部品を入れる
-
-```bash
-sudo apt update
-sudo apt install -y mpg123 git
-```
-
-音声ファイル (`okaeri.mp3`) が無いときに、読み上げで代用したい場合は、Open JTalk も入れます (任意)。
-
-```bash
-sudo apt install -y open-jtalk open-jtalk-mecab-naist-jdic hts-voice-nitech-jp-atr503-m001
-```
-
-### 2. コードを取る
+### 1. コードを取る
 
 ```bash
 git clone https://github.com/pilot-mayoten/okaeri-robot.git
 cd okaeri-robot
 ```
+
+### 2. 部品を入れる
+
+打ち間違えないよう、スクリプトにまとめてあります (1 で取ったフォルダの中で打ちます)。
+
+```bash
+sudo ./scripts/setup_pi.sh
+```
+
+入るものは、mp3 再生 (`mpg123`)、`ping`、音量設定 (`amixer`)、`git`、読み上げ (Open JTalk と、辞書・音声) です。読み上げは、`okaeri.mp3` が無いときだけ使います。
 
 ### 3. 設定を作る
 
