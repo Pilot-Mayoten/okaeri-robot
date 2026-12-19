@@ -132,6 +132,24 @@ python3 -m okaeri --test-sound
 
 `.mp3` でも `.wav` でも使えます。両方あるときは、`config.toml` の `audio_file` で指定した名前 (初期値は `okaeri.mp3`) が優先です。
 
+### 声が小さいとき
+
+`volume_percent` を上げても足りないときは、音声ファイルそのものが小さい (録音が小さい) 可能性があります。
+Pi で、`okaeri-robot` フォルダの中から、次を打ちます。ファイルの「いちばん大きい瞬間」が、音が割れる手前になるまで、大きくします。
+
+```bash
+sudo apt install ffmpeg
+```
+
+```bash
+./scripts/normalize_voice.sh okaeri.mp3
+```
+
+- 元のファイルは `okaeri.orig.mp3` として残ります (初回だけ)。何度やっても、元から作り直すので、重ねて大きくなりません。戻すときは、`okaeri.orig.mp3` を `okaeri.mp3` に戻します
+- 大きすぎるときは、目標を下げて打ち直します (例: `./scripts/normalize_voice.sh okaeri.mp3 -4`)
+- 音声ファイルは再生のたびに読むので、サービスの再起動は要りません。`python3 -m okaeri --test-sound` で確かめます
+- ファイルを大きくしても、まだ小さければ、`volume_percent` を、96 を目安に少しずつ上げます (100 は避けます)
+
 VOICEVOX のキャラクターの声には、それぞれ利用規約があります。自分の家で使うのは問題ありませんが、公開するときは、クレジット表記 (例: `VOICEVOX:ずんだもん`) が必要です。音声ファイルは `.gitignore` に入れてあり、GitHub には上がりません。
 
 ## 動作確認 (受け入れテスト)
