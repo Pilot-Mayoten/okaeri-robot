@@ -7,6 +7,8 @@ Raspberry Pi で作る「おかえりロボ」。住人が帰宅した時だけ�
 - センサーは使わず、iPhone が自宅 Wi-Fi にいるかどうかを、Pi から `ping` で確認して在不在を判定します
 - iPhone が30分以上見えなくなったら「不在」、再び見えたら「帰宅」と判定して、1回だけ喋ります
 - 出発時・在宅中・再起動直後・ネットワーク断では喋りません
+- (v1.1) 毎朝、Muse が作った「朝ブリーフ」の音声を、Pi のスピーカーで読み上げます。在宅中 (HOME) のときだけ、1日1回です。
+  [朝ブリーフ (v1.1)](#朝ブリーフ-v11) を見てください
 
 詳しい仕様は [SPEC.md](SPEC.md) を見てください。
 
@@ -14,9 +16,10 @@ Raspberry Pi で作る「おかえりロボ」。住人が帰宅した時だけ�
 
 v1 は実装済みで、Raspberry Pi 3B+ 上で systemd サービスとして動いています (2026-12-19 時点)。
 
-- 単体テスト 48 件が通ります。
+- 単体テスト 112 件が通ります (v1 の 48 件 + 朝ブリーフ)。
 - 実機で、再起動後に在宅なら喋らないこと、30分以上の不在のあと帰宅で1回だけ喋ることを確認しています。
 - 実機での測定結果と、そこで決めた値 (確認間隔5秒・不在判定30分) は、[SPEC.md](SPEC.md) の10章にあります。
+- v1.1 (朝ブリーフ) は、実装とテストまで済んでいます。**Tailscale を入れた実機での確認は、これからです** (受け入れテストは「朝ブリーフ (v1.1)」にあります)。
 - 残る弱点は、iPhone が30分を超えて見えないと、在宅のまま誤って喋る可能性があることです (「制限と注意」を参照)。
 
 ### 誤作動を防ぐ仕組み
@@ -169,6 +172,319 @@ python3 -m okaeri --report --hours 2
 - `poll_interval_sec` を小さくする。初期値は5秒で、iPhone が一瞬だけ起きたときを拾いやすくしてあります
 - `away_threshold_sec` を大きくする。ただし、その時間より短い外出では、帰宅しても喋らなくなります
 
+## 朝ブリーフ (v1.1)
+
+Muse が毎朝作る「朝ブリーフ」を、Pi のスピーカーから読み上げます。
+
+```
+Muse (tailnet)  --HTTPS POST (mp3 + トークン)-->  tailscale serve  -->  127.0.0.1:8787 (Pi の受け口)  -->  mpg123 -->  スピーカー
+```
+
+- **音声は Muse が作ります** (声と音楽。mp3)。Pi は、受け取った mp3 をそのまま再生するだけです。Pi では読み上げません
+- **時刻は Muse が決めます**。Pi に予定は持たせません。Muse がその時刻に、音声を送ってきます
+- 受け口は Pi の中 (127.0.0.1) でだけ待ち受けます。`tailscale serve` が、tailnet の中にだけ、HTTPS (MagicDNS 名) で見せます。
+  自宅 Wi-Fi の中や、インターネットからは届きません。さらに、認証トークンで守ります
+- 送り方 (ヘッダ・応答) は、Muse 向けの [docs/muse-brief-api.md](docs/muse-brief-api.md) にあります
+
+### 再生される条件
+
+| 条件 | 動き |
+|---|---|
+| 在宅判定が HOME | 再生する |
+| AWAY (空き部屋) | 再生しない。応答 (`skipped_away`) とログに残す |
+| 起動直後で、在不在がまだ決まっていない | 受け付けない (`503`)。Muse が少し待って、送り直す |
+| 有効期限切れ | 再生しない (`expired`)。受け取った時点と、再生の直前の2回、確かめる |
+| 同じ日付を再送した・Pi を再起動した | 再生しない (`duplicate`)。再生済みの記録 (`brief/state.json`) を、再起動しても忘れない |
+| 帰宅の挨拶を再生中 | 終わるのを待ってから再生する (捨てない)。1秒の間をあける |
+| 音量 | `brief_volume_start_percent` で小さく始めて、`brief_volume_ramp_sec` 秒かけて `brief_volume_percent` まで上げる。帰宅の挨拶の `volume_percent` とは別 |
+| 音声の保管 | 再生が終わったら (スキップ・失敗でも) Pi から消す。予定の要約が入っているため。ログにも書かない |
+
+v1 の動き (帰宅で1回だけ喋る、出発・在宅中・再起動直後は喋らない) は変わりません。`brief_enabled = false` (初期値) の間は、何も待ち受けず、v1 と同じです。
+
+### 設置手順
+
+以下は、すべて **Pi 上のターミナル** で、`okaeri-robot` フォルダの中で打ちます (別の場所を指定したものだけ、その旨を書いてあります)。
+
+#### 1. Tailscale を入れて、tailnet に参加する
+
+Tailscale の公式の導入スクリプトです (中身は、`curl -fsSL https://tailscale.com/install.sh` で先に読めます)。
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+```
+
+参加します。`--hostname` は、この Pi の名前です。**この名前は、HTTPS 証明書の公開記録に載ります** (下の「注意」を読んでから決めてください)。
+
+```bash
+sudo tailscale up --hostname=<Pi の名前>
+```
+
+画面に `https://login.tailscale.com/a/...` という URL が出ます。**それを PC やスマホのブラウザで開いて、承認してください** (ユーザー本人の作業です)。
+承認されると、コマンドが終わります。確認します。
+
+```bash
+tailscale status
+```
+
+自分 (この Pi) と、`muse` が並んでいれば成功です。
+
+#### 2. HTTPS 証明書を有効にする (ブラウザでの作業)
+
+`tailscale serve` で HTTPS を使うには、tailnet で MagicDNS と HTTPS 証明書が有効になっている必要があります。
+ブラウザで Tailscale の管理画面 (Admin console) の「DNS」を開き、「MagicDNS」と「HTTPS Certificates」を有効にします (ユーザー本人の作業です)。
+
+#### 3. トークンを作って、設定する
+
+トークンを作ります。画面に1行出ます。
+
+```bash
+python3 -m okaeri --gen-token
+```
+
+`config.toml` を開いて、次の2行を書き換えます (トークンは、いま出た文字列に置き換えます)。
+
+```bash
+nano config.toml
+```
+
+```toml
+brief_enabled = true
+brief_token = "ここにトークン"
+```
+
+`config.toml` を、自分だけが読めるようにします。
+
+```bash
+chmod 600 config.toml
+```
+
+**トークンは、チャット・GitHub・メールに書かないでください。** Muse には、ユーザーが Muse 側の安全な保管場所へ入れます。
+
+> `config.example.toml` を新しくした版にそろえたい場合は、`config.example.toml` の「朝ブリーフ」の項目を、`config.toml` に写します。
+> 書かなかった項目は、初期値が使われます。
+
+#### 4. サービスを再起動して、受け口を確かめる
+
+```bash
+sudo systemctl restart okaeri
+```
+
+```bash
+journalctl -u okaeri -n 20 --no-pager
+```
+
+`朝ブリーフの受け口を始めました (127.0.0.1:8787。...)` が出れば成功です。`始められません` が出たら、ポートが他で使われています。`config.toml` の `brief_port` を変えてください (手順 5 の転送先も同じにします)。
+
+Pi の中から疎通を確かめます。`{"ok": true}` が返れば、受け口は動いています。
+
+```bash
+curl -s http://127.0.0.1:8787/okaeri/v1/health
+```
+
+#### 5. `tailscale serve` で、tailnet にだけ公開する
+
+```bash
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
+```
+
+```bash
+tailscale serve status
+```
+
+`https://<Pi の名前>.<tailnet 名>.ts.net (tailnet only)` のような行が出ます。**この URL が、Muse に渡すアドレスです** (ユーザー経由で渡します。リポジトリには書きません)。
+`(tailnet only)` と出ていることを確かめてください。`(Funnel on)` と出たら、インターネットに公開されています。すぐ、公開の設定を消します。
+
+```bash
+sudo tailscale serve reset
+```
+
+そのあと、上の `tailscale serve --bg ...` をやり直します。
+
+> **`tailscale funnel` は使いません。** 受け口がインターネットに公開されてしまいます。
+>
+> `tailscale serve` の書き方は、Tailscale のバージョンで変わることがあります。エラーが出たら、`tailscale serve --help` で、
+> 「HTTPS で 443 番を、`http://127.0.0.1:8787` に転送する」書き方を探してください (この手順は、Tailscale を入れた実機での確認は、まだです)。
+
+設定は Pi を再起動しても残ります。この Pi 自身から、HTTPS の経路まで通して確かめます (URL は、いま出たものに置き換えます)。
+
+```bash
+curl -s https://<Pi の名前>.<tailnet 名>.ts.net/okaeri/v1/health
+```
+
+#### 6. (推奨) Muse からは、受け口のポートにだけ届くように制限する
+
+初期の Tailscale は、tailnet の中の端末どうしが、すべてのポートに届きます。Muse の端末からは、Pi の **443 だけ** に届くようにできます (ACL の変更です。ブラウザで、管理画面の「Access controls」を開いて、ユーザー本人が行います)。
+
+方針: Pi と Muse に **タグ** を付け、「Muse → Pi の tcp:443 だけ許可」の規則を足します。
+
+```json
+{
+  "tagOwners": {
+    "tag:muse":      ["autogroup:admin"],
+    "tag:okaeri-pi": ["autogroup:admin"]
+  },
+  "grants": [
+    { "src": ["tag:muse"], "dst": ["tag:okaeri-pi"], "ip": ["tcp:443"] }
+  ]
+}
+```
+
+注意:
+- 上は、**既存の設定に足す** 部分です。置き換えないでください。
+- 最初から入っている「全員が全部に届く」規則 (`"src": ["*"], "dst": ["*"], ...`) が残っていると、**制限になりません**。その規則を消すと、PC から Pi への SSH など、他の通信も止まります。消す前に、必要な通信 (PC → Pi の SSH など) の許可を足してください。
+- タグを付けた端末は、ユーザーの持ち物ではなく、タグの持ち物として扱われます (端末の鍵の期限も、無期限になります)。
+- 変えたあと、Muse から送れること (手順 7) と、PC から Pi に SSH できることを、両方確かめてください。
+
+制限なしで進めても、受け口はトークンで守られています。
+
+#### 7. Muse に、アドレスとトークンを渡す
+
+ユーザーから Muse へ、次の2つを渡します。
+
+- アドレス: 手順 5 の `https://<Pi の名前>.<tailnet 名>.ts.net` (**この表記を1つに固定**)
+- トークン: 手順 3 で作ったもの
+
+Muse が最初に接続するとき、ユーザーの承認が1回要ります。そのあと、受け入れテストの 6 で、Muse からテスト音声を送ってもらいます。
+
+### 朝ブリーフの受け入れテスト
+
+テスト音声 (数十秒以上の mp3) を1つ用意します。Muse の承認済みサンプルがあれば、それが最適です (長さを確かめられます)。
+PC から Pi に、`scp` で `okaeri-robot` フォルダに置きます (PC のコマンドプロンプトで、ファイルのあるフォルダに移動して打ちます)。
+
+```bash
+scp brief-test.mp3 ユーザー名@ホスト名.local:~/okaeri-robot/
+```
+
+以降、**Pi のターミナル** で、`okaeri-robot` フォルダの中で打ちます。
+
+**テストには、本物と違う日付 (`2000-01-01` など) を使います。** 今日の日付で試すと、今朝のブリーフが「再生済み」になって、本番が鳴らなくなります。
+テストの結果は、`--report` で見られます。
+
+| # | 項目 | やり方 | 期待する結果 |
+|---|---|---|---|
+| 1 | テスト音声が鳴る | 在宅のまま、下の 1 を打つ | `HTTP 202` `accepted`。音楽が小さく始まって、だんだん大きくなり、声が続く。終わったら音が止まる |
+| 2 | AWAY では鳴らない | 下の 2 の手順で、iPhone を不在にしてから送る | `HTTP 200` `skipped_away`。音は鳴らない |
+| 3 | 再送しても二重に鳴らない | 1 と同じ日付で、もう一度送る | `HTTP 200` `duplicate`。音は鳴らない。`sudo systemctl restart okaeri` のあとに送っても、同じ |
+| 4 | 期限切れは鳴らない | 下の 4 を打つ | `HTTP 410` `expired`。音は鳴らない |
+| 5 | 帰宅の発声と重ならない | 下の 5 の手順 | 挨拶は、ブリーフが終わってから (約1秒後に) 鳴る。重ならない |
+| 6 | Muse から届く | Muse に、テスト用の日付 (`2000-01-10` など) で、音声を1回送ってもらう | Muse の応答が `accepted`。Pi から鳴る |
+
+**1. テスト音声が鳴る**
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-01
+```
+
+`--send-test-brief` は、`config.toml` のトークンを読んで、Pi 自身の受け口に送ります (トークンをコマンドに書かないので、履歴に残りません)。
+鳴り終わったら、ログを見ます。
+
+```bash
+python3 -m okaeri --report --hours 1
+```
+
+末尾の「朝ブリーフの記録」に、`2000-01-01 のブリーフ: 再生した [played]` が出ます。
+
+音量が合わなければ、`config.toml` の `brief_volume_percent` (大きさ)、`brief_volume_start_percent` (最初の小ささ)、`brief_volume_ramp_sec` (上げる秒数) を変えて、`sudo systemctl restart okaeri` します。帰宅の挨拶の音量 (`volume_percent`) は変わりません。
+
+**2. AWAY では鳴らない**
+
+`config.toml` の `away_threshold_sec` を一時的に `60` にして、再起動します (v1 の受け入れテストと同じやり方です)。
+
+```bash
+sudo systemctl restart okaeri
+```
+
+iPhone の Wi-Fi をオフにして、2分待ちます。ログに `不在と判定しました` が出たら、送ります。
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-02
+```
+
+`skipped_away` が返り、鳴りません。そのあと iPhone の Wi-Fi をオンに戻すと、**帰宅の挨拶が1回鳴ります (これは正しい動きです)**。確認が終わったら、`away_threshold_sec` を `1800` に戻して、再起動します。
+
+**3. 再送しても二重に鳴らない**
+
+1 と **同じ日付** で、もう一度送ります。
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-01
+```
+
+`HTTP 200` と `duplicate` (`previous` が `played`) が返り、鳴りません。サービスを再起動しても、同じです。
+
+```bash
+sudo systemctl restart okaeri
+```
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-01
+```
+
+**4. 期限切れは鳴らない**
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-04 --brief-expires-in -60
+```
+
+`HTTP 410` と `expired` が返り、鳴りません。(`--brief-expires-in` は、有効期限を、今から何秒後にするかです。負の値で、過去になります)
+
+**5. 帰宅の発声と重ならない**
+
+端末を2つ開きます (SSH なら、2つ接続します)。端末 A で、ブリーフを送ります。
+
+```bash
+python3 -m okaeri --send-test-brief brief-test.mp3 --brief-date 2000-01-05
+```
+
+音楽が鳴り始めて数秒後に、端末 B で、挨拶を鳴らします。
+
+```bash
+python3 -m okaeri --test-sound
+```
+
+端末 B に `別のプロセスの発声が終わるのを待ちます` と出て、**ブリーフが終わってから約1秒後に** 「おかえりなさい！」が鳴ります。同じ仕組みを、サービスの帰宅検知も使っています (ブリーフの再生中に帰宅検知が起きた場合も、同じように待ちます)。
+
+> 本物の帰宅検知で重なりを再現するのは、現実的ではありません (HOME のブリーフ再生中に、不在 → 帰宅が起きる必要があるため)。
+> 重なりを防ぐ部分は、`--test-sound` (別プロセス) と単体テストで確認します。
+
+### 朝ブリーフの記録を見る
+
+`--report` の末尾に、朝ブリーフの結果が、日時付きで出ます。
+
+```bash
+python3 -m okaeri --report --hours 48
+```
+
+| 結果 | 意味 |
+|---|---|
+| `played` 再生した | 条件を満たし、最後まで鳴った |
+| `skipped_away` AWAY のためスキップ | 在宅判定が AWAY (空き部屋) だったので、鳴らさなかった |
+| `expired` 期限切れ | 有効期限が過ぎていた |
+| `failed` 再生に失敗 | `mpg123` が無い、スピーカーが鳴らないなど。詳細に理由が出る。同じ日付を送り直せば、再生を試みる |
+| `duplicate` 再生済み | 同じ日付の再送。鳴らさなかった |
+| `not_ready` 受け付けられない | 起動直後・時計が未同期・別のブリーフを処理中。Muse が60秒後に送り直す |
+| `interrupted` 途中で止まった | 再生中に Pi が止まった。聞こえた可能性があるので、再送されても鳴らさない |
+
+ログ (`okaeri.log`、`journalctl -u okaeri`) には、日付・結果・理由だけが残ります。音声の中身 (予定) と、トークンは残りません。
+
+### 困ったとき
+
+| 症状 | 原因と対処 |
+|---|---|
+| Muse から `401` | トークンが違う。`config.toml` の `brief_token` と、Muse に渡した値を、そろえる (変えたら `sudo systemctl restart okaeri`) |
+| Muse から `503` `state_unknown` | Pi の起動直後 (1〜2分)。待てば直る |
+| Muse から `503` `clock_not_synced` | Pi の時計が NTP と合っていない。`timedatectl` で `System clock synchronized: yes` になるのを待つ。ずっと直らないときは、ネットワークを確認 (どうしても要らなければ `brief_require_ntp_sync = false`) |
+| `curl https://...ts.net/...` が通らない | `tailscale serve status` で、公開されているか確認。管理画面で HTTPS Certificates が有効か確認 |
+| 受け付けたのに鳴らない | `--report` で結果を見る。`failed` なら詳細を読む。`mpg123` が入っていなければ `sudo ./scripts/setup_pi.sh` |
+| 鳴ったが小さい・大きい | `brief_volume_percent` を調整する |
+
+### 朝ブリーフの制限と注意
+
+- **在宅判定が HOME のときだけ鳴らします。ただし、HOME は「30分以上見えなくなる」まで続きます。** 30分未満の外出中は HOME のままなので、その間に届いたブリーフは、空き部屋で鳴ります。これは v1 の検知方式 (30分ルール) の制約です
+- **HTTPS 証明書を有効にすると、`<Pi の名前>.<tailnet 名>.ts.net` が、公開の証明書記録 (Certificate Transparency ログ) に載ります。** 載るのは名前だけで、IP や中身は載りません。ただ、名前は誰でも検索できるので、本名や住所が分かる名前にしないでください (`okaeri-pi` のような名前を勧めます)
+- 時刻のずれ: Pi 3 には電池つきの時計が無く、電源投入直後は時刻がずれています。有効期限の判定に時計を使うため、NTP で時計が合うまで (通常は起動後すぐ)、受け付けません。ログの時刻をタイムゾーンに合わせたいときは、`sudo timedatectl set-timezone Asia/Tokyo` にします (有効期限の判定は、タイムゾーンに関係なく正しく動きます)
+- 受け口は1つずつしか処理しません。別の日付のブリーフを再生中に届いたものは `503` (`busy`) で断ります
+
 ## 制限と注意
 
 - **iPhone の IP が変わると、検知できなくなります。** 共用回線などでルーターの DHCP 予約ができない場合、IP は固定されません。`--probe` が `ABSENT` になったら、iPhone の「IPアドレス」を確認して、`config.toml` の `phone_ip` を書き換えてください。
@@ -184,5 +500,7 @@ python3 -m unittest discover -s tests -t .
 
 - `okaeri/tracker.py`: 在不在の状態遷移 (時刻と観測だけで動く)
 - `okaeri/detector.py`: `ping` による観測 (PRESENT / ABSENT / UNKNOWN)
-- `okaeri/speaker.py`: 音声の再生 (音声ファイル (mp3 / wav) → 読み上げの順)
+- `okaeri/speaker.py`: 音声の再生 (音声ファイル (mp3 / wav) → 読み上げの順)。`SpeechGate` で、発声を1つずつに直列化する
+- `okaeri/brief.py`: 朝ブリーフ (v1.1) の受け付けと再生の判断 (HOME・期限・再生済み・音量ランプ)。HTTP を知らない
+- `okaeri/receiver.py`: 朝ブリーフの受け口 (127.0.0.1 だけで待ち受ける HTTP)
 - `okaeri/app.py`: 監視ループ。帰宅時の処理は `on_arrive_home()` にまとめてあり、v2 の赤外線操作はここに足します

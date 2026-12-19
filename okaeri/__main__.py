@@ -4,21 +4,29 @@
                                     終了コード: 0=PRESENT 1=ABSENT 2=UNKNOWN(ネットワーク断) 3=設定エラー
   python3 -m okaeri --test-sound    挨拶を1回だけ再生する
   python3 -m okaeri --report        iPhone が見えなかった時間を、ログから集計する
-  python3 -m okaeri --report --hours 2   ... 直近2時間だけ集計する
+  python3 -m okaeri --report --hours 2   ... 直近2時間だけ集計する (朝ブリーフの結果も出る)
+  python3 -m okaeri --gen-token     朝ブリーフの認証トークンを1つ作って表示する
+  python3 -m okaeri --send-test-brief okaeri.mp3
+                                    朝ブリーフの受け口に、テスト音声を送る (Muse の代わり)
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import secrets
 import shutil
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import __version__
 from .app import run, setup_logging
 from .config import ConfigError, load_config
 from .detector import Observation, PingDetector
-from .report import parse, parse_transitions, read_log_lines, render, since
+from .report import parse, parse_briefs, parse_transitions, read_log_lines, render, since
 from .speaker import Speaker
 
 
@@ -44,6 +52,51 @@ def _probe(cfg) -> int:
     return {Observation.PRESENT: 0, Observation.ABSENT: 1, Observation.UNKNOWN: 2}[obs]
 
 
+def _send_test_brief(cfg, audio_path: str, url: str | None, date: str | None, expires_in: float) -> int:
+    """Muse の代わりに、朝ブリーフの受け口へ音声を送る。トークンは config.toml から読む
+    (コマンドラインに書くと、履歴に残るため)。"""
+    if not cfg.brief_token:
+        print("brief_token が config.toml にありません。--gen-token で作って書いてください", file=sys.stderr)
+        return 3
+    try:
+        data = Path(audio_path).read_bytes()
+    except OSError as e:
+        print(f"音声ファイルを読めません: {e}", file=sys.stderr)
+        return 3
+    date = date or datetime.now().strftime("%Y-%m-%d")
+    expires = (datetime.now().astimezone() + timedelta(seconds=expires_in)).isoformat(timespec="seconds")
+    base = (url or f"http://127.0.0.1:{cfg.brief_port}").rstrip("/")
+    req = urllib.request.Request(
+        base + "/okaeri/v1/brief",
+        data=data,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {cfg.brief_token}",
+            "Content-Type": "audio/mpeg",
+            "X-Brief-Date": date,
+            "X-Brief-Expires-At": expires,
+        },
+    )
+    # 環境変数のプロキシ設定は使わない (Pi 自身や tailnet 宛てなので)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    print(f"送り先: {base}/okaeri/v1/brief")
+    print(f"日付: {date}  有効期限: {expires}  音声: {len(data)} バイト")
+    try:
+        with opener.open(req, timeout=60) as resp:
+            status, body = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read()
+    except (urllib.error.URLError, OSError) as e:
+        print(f"送れませんでした: {e}", file=sys.stderr)
+        return 2
+    print(f"HTTP {status}")
+    try:
+        print(json.dumps(json.loads(body), ensure_ascii=False, indent=2))
+    except ValueError:
+        print(body.decode("utf-8", "replace"))
+    return 0 if 200 <= status < 300 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="okaeri", description="おかえりロボ")
     ap.add_argument("--config", help="設定ファイルのパス (省略時はリポジトリ直下の config.toml)")
@@ -51,9 +104,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--test-sound", action="store_true", help="挨拶を1回再生して終了")
     ap.add_argument("--report", action="store_true", help="ログから、iPhone が見えなかった時間を集計して終了")
     ap.add_argument("--hours", type=float, help="--report で、直近の何時間だけを集計するか (例: 2)")
+    ap.add_argument("--gen-token", action="store_true", help="朝ブリーフの認証トークンを作って表示して終了")
+    ap.add_argument("--send-test-brief", metavar="MP3", help="朝ブリーフの受け口にテスト音声 (mp3) を送って終了")
+    ap.add_argument("--brief-url", help="--send-test-brief の送り先 (省略時は、この Pi の受け口 http://127.0.0.1:ポート)")
+    ap.add_argument("--brief-date", help="--send-test-brief の日付 YYYY-MM-DD (省略時は今日。"
+                                         "テストでは、本物と区別できる日付を使う)")
+    ap.add_argument("--brief-expires-in", type=float, default=600,
+                    help="--send-test-brief の有効期限を、今から何秒後にするか (初期値 600。負の値で期限切れの試験)")
     ap.add_argument("-v", "--verbose", action="store_true", help="詳細ログ")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
+
+    if args.gen_token:  # 設定ファイルは要らない
+        print(secrets.token_urlsafe(32))
+        print("↑ これを config.toml の brief_token に書いてください (chmod 600 config.toml も)。", file=sys.stderr)
+        print("  Muse にも渡しますが、チャットやリポジトリには書かないでください。", file=sys.stderr)
+        return 0
 
     try:
         cfg = load_config(args.config)
@@ -66,14 +132,21 @@ def main(argv: list[str] | None = None) -> int:
             print("log_file が空なので、集計できません。config.toml で log_file を設定してください", file=sys.stderr)
             return 3
         lines = read_log_lines(cfg.log_file)
-        events, transitions = parse(lines), parse_transitions(lines)
+        events, transitions, briefs = parse(lines), parse_transitions(lines), parse_briefs(lines)
+        if not cfg.brief_enabled and not briefs:
+            briefs = None  # 朝ブリーフを使っていなければ、その欄は出さない
         now = datetime.now()
         if args.hours:
             start = now - timedelta(hours=args.hours)
             events, transitions = since(events, start), since(transitions, start)
+            if briefs is not None:
+                briefs = since(briefs, start)
         print(render(events, now, cfg.away_threshold_sec, transitions=transitions,
-                     window_hours=args.hours))
+                     window_hours=args.hours, briefs=briefs))
         return 0
+
+    if args.send_test_brief:  # 送るだけなので、ping は要らない
+        return _send_test_brief(cfg, args.send_test_brief, args.brief_url, args.brief_date, args.brief_expires_in)
 
     if shutil.which("ping") is None:
         print("ping コマンドがありません: sudo apt install iputils-ping", file=sys.stderr)

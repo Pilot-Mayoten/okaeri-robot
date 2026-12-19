@@ -15,6 +15,9 @@ LINE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) INFO 観測: (PRESENT|ABSEN
 TRANSITION = re.compile(
     r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) INFO (不在と判定しました|帰宅を検知しました)"
 )
+BRIEF = re.compile(
+    r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \w+ 朝ブリーフ結果: (.+?) \[(\w+)\] 日付=(\d{4}-\d\d-\d\d)(?: \((.*)\))?$"
+)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -36,6 +39,17 @@ def parse_transitions(lines) -> list[tuple[datetime, str]]:
         if m:
             label = "不在と判定" if m.group(2).startswith("不在") else "帰宅を検知 (喋った)"
             out.append((datetime.strptime(m.group(1), TIME_FORMAT), label))
+    out.sort(key=lambda e: e[0])
+    return out
+
+
+def parse_briefs(lines) -> list[tuple[datetime, str, str, str, str]]:
+    """朝ブリーフの結果の記録。(日時, 結果の説明, 結果コード, ブリーフの日付, 詳細)"""
+    out = []
+    for line in lines:
+        m = BRIEF.search(line.rstrip())
+        if m:
+            out.append((datetime.strptime(m.group(1), TIME_FORMAT), m.group(2), m.group(3), m.group(4), m.group(5) or ""))
     out.sort(key=lambda e: e[0])
     return out
 
@@ -78,6 +92,23 @@ def _transitions_block(transitions) -> list[str]:
     return ["", "不在・帰宅の記録:"] + [f"  {t:%m/%d %H:%M:%S} {label}" for t, label in transitions]
 
 
+def _briefs_block(briefs) -> list[str]:
+    """朝ブリーフの結果。None なら出さない (朝ブリーフを使っていない)。"""
+    if briefs is None:
+        return []
+    if not briefs:
+        return ["", "朝ブリーフの記録: なし"]
+    counts: dict[str, int] = {}
+    for _, _, code, _, _ in briefs:
+        counts[code] = counts.get(code, 0) + 1
+    summary = " / ".join(f"{code} {n}" for code, n in counts.items())
+    lines = ["", f"朝ブリーフの記録 ({summary}):"]
+    for t, label, code, date, detail in briefs:
+        tail = f"  {detail}" if detail else ""
+        lines.append(f"  {t:%m/%d %H:%M:%S} {date} のブリーフ: {label} [{code}]{tail}")
+    return lines
+
+
 def render(
     events,
     now: datetime,
@@ -85,9 +116,13 @@ def render(
     top: int = 5,
     transitions=None,
     window_hours: float | None = None,
+    briefs=None,
 ) -> str:
     if not events:
-        return "観測ログがありません。サービスを動かして、しばらくしてからもう一度実行してください。"
+        return "\n".join(
+            ["観測ログがありません。サービスを動かして、しばらくしてからもう一度実行してください。"]
+            + _briefs_block(briefs)
+        )
     runs = absent_runs(events, now)
     scope = f"直近 {window_hours:g} 時間" if window_hours else "全期間"
     lines = [
@@ -97,7 +132,7 @@ def render(
     ]
     if not runs:
         lines.append("ABSENT の区間はありませんでした。")
-        return "\n".join(lines + _transitions_block(transitions))
+        return "\n".join(lines + _transitions_block(transitions) + _briefs_block(briefs))
     lines.append("")
     lines.append(f"長かった順に上位 {min(top, len(runs))} 件:")
     for i, (start, sec, ongoing) in enumerate(sorted(runs, key=lambda r: -r[1])[:top], 1):
@@ -114,7 +149,7 @@ def render(
         lines.append("  poll_interval_sec を小さくして、iPhone が起きた瞬間を拾いやすくすることを検討してください。")
     else:
         lines.append("→ 閾値に対して余裕があります。")
-    return "\n".join(lines + _transitions_block(transitions))
+    return "\n".join(lines + _transitions_block(transitions) + _briefs_block(briefs))
 
 
 def read_log_lines(log_file: str) -> list[str]:

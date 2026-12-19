@@ -64,6 +64,77 @@ class ConfigTest(unittest.TestCase):
                     load_config(write(tmp, text + "\n"))
 
 
+class BriefConfigTest(unittest.TestCase):
+    TOKEN = "x" * 40
+
+    def load(self, extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            return load_config(write(tmp, 'phone_ip = "192.168.1.5"\n' + extra + "\n")), tmp
+
+    def test_defaults_keep_v1_behaviour(self):
+        cfg, _ = self.load("")
+        self.assertFalse(cfg.brief_enabled)
+        self.assertEqual(cfg.brief_token, "")
+        self.assertEqual((cfg.brief_volume_start_percent, cfg.brief_volume_percent), (30, 70))
+
+    def test_example_has_brief_disabled_and_empty_token(self):
+        root = Path(__file__).resolve().parent.parent
+        cfg = load_config(root / "config.example.toml")
+        self.assertFalse(cfg.brief_enabled)
+        self.assertEqual(cfg.brief_token, "")  # 本物のトークンをサンプルに書かない
+
+    def test_paths_are_relative_to_config_folder(self):
+        cfg, tmp = self.load("")
+        self.assertEqual(cfg.brief_dir, str(Path(tmp).resolve() / "brief"))
+        # 既存の config.toml に項目が無くても、ロックファイルは有効になる
+        self.assertEqual(cfg.speech_lock_file, str(Path(tmp).resolve() / "okaeri.speech.lock"))
+
+    def test_enabled_requires_a_good_token(self):
+        bad = [
+            "brief_enabled = true",
+            'brief_enabled = true\nbrief_token = "short"',
+            'brief_enabled = true\nbrief_token = "' + "x" * 20 + " " + "y" * 20 + '"',
+            'brief_enabled = true\nbrief_token = "' + "あ" * 40 + '"',
+        ]
+        for text in bad:
+            with self.subTest(text=text[:40]), self.assertRaises(ConfigError):
+                self.load(text)
+        cfg, _ = self.load(f'brief_enabled = true\nbrief_token = "{self.TOKEN}"')
+        self.assertTrue(cfg.brief_enabled)
+
+    def test_token_is_not_shown_in_errors_or_repr(self):
+        secret = "S3cretS3cretS3cretS3cretS3cretS3cret99"
+        cfg, _ = self.load(f'brief_enabled = true\nbrief_token = "{secret}"')
+        self.assertNotIn(secret, repr(cfg))
+        with self.assertRaises(ConfigError) as cm:
+            self.load(f"brief_enabled = true\nbrief_token = 123456789012345678901234567890123")
+        self.assertNotIn("123456789012345678901234567890123", str(cm.exception))
+        with self.assertRaises(ConfigError) as cm:
+            self.load(f'brief_enabled = true\nbrief_token = "{secret} with space"')
+        self.assertNotIn(secret, str(cm.exception))
+
+    def test_bad_brief_values(self):
+        bad = [
+            "brief_port = 80",
+            "brief_port = 70000",
+            "brief_volume_percent = 120",
+            "brief_volume_start_percent = 80\nbrief_volume_percent = 60",  # 小さく始めて上げる
+            "brief_volume_ramp_sec = -1",
+            "brief_max_bytes = 0",
+            "brief_max_play_sec = 0",
+            'brief_enabled = "yes"',
+            "speech_gap_sec = -1",
+            'brief_dir = ""',
+        ]
+        for text in bad:
+            with self.subTest(text=text), self.assertRaises(ConfigError):
+                self.load(text)
+
+    def test_greeting_volume_is_separate_from_brief_volume(self):
+        cfg, _ = self.load("volume_percent = 90\nbrief_volume_percent = 50\nbrief_volume_start_percent = 20")
+        self.assertEqual((cfg.volume_percent, cfg.brief_volume_percent), (90, 50))
+
+
 class FakeRun:
     """subprocess.run の代わり。呼ばれたコマンドを記録し、fail に含まれる名前は失敗させる。"""
 

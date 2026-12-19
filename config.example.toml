@@ -66,6 +66,56 @@ mixer_control = "PCM"
 open_jtalk_dict = "/var/lib/mecab/dic/open-jtalk/naist-jdic"
 open_jtalk_voice = "/usr/share/hts-voice/nitech-jp-atr503-m001/nitech_jp_atr503_m001.htsvoice"
 
+# ===== 発声の直列化 =====
+
+# 帰宅の挨拶と朝ブリーフが重ならないよう、発声は1つずつ順番に行う (待たされた側は、あとで鳴る)。
+# 1つ終わってから、次を始めるまでの間隔 (秒)。
+speech_gap_sec = 1.0
+
+# 別のプロセス (`python3 -m okaeri --test-sound` など) とも順番を守るための、ロックファイル。
+# 相対パスは、この設定ファイルのあるフォルダ基準。書かなくても、この名前で使われる。
+speech_lock_file = "okaeri.speech.lock"
+
+# ===== 朝ブリーフ (v1.1) =====
+# Muse が毎朝作る朝ブリーフの音声 (mp3) を、この Pi が受け取って、スピーカーで読み上げる。
+# 受け口は Pi の中 (127.0.0.1) だけで待ち受け、tailnet へは `tailscale serve` が HTTPS で中継する。
+# 手順は README の「朝ブリーフ (v1.1)」を見る。時刻の決定は Muse 側。この Pi に予定は持たせない。
+#
+# 再生するのは、在宅判定が HOME のときだけ、有効期限内のものだけ、同じ日付につき1回だけ。
+
+# 受け口を有効にするか。false の間は、v1 と同じ動き (何も待ち受けない)。
+brief_enabled = false
+
+# 認証トークン。`python3 -m okaeri --gen-token` で作った、推測できない長い文字列 (32文字以上) を書く。
+# この config.toml は .gitignore に入っていて、GitHub には上がらない。人に見せない。
+# `chmod 600 config.toml` で、自分だけが読めるようにしておく。
+# Muse にも同じ値を渡す (Muse 側の安全な保管場所へ。チャットやリポジトリには書かない)。
+brief_token = ""
+
+# 受け口の待ち受けポート (127.0.0.1 の中だけ)。`tailscale serve` の転送先と、そろえる。
+brief_port = 8787
+
+# 受け取った音声を一時的に置く場所と、再生済みの記録 (state.json) を置く場所。
+# 音声は、再生が終わったら消す。記録は、再起動しても二重再生しないために残す。
+brief_dir = "brief"
+
+# 朝ブリーフの音量 (0〜100)。帰宅の挨拶の volume_percent とは別。
+# イントロ (音楽) では小さく (start) 始めて、brief_volume_ramp_sec 秒かけて brief_volume_percent まで上げる。
+# 再生が終わると、挨拶用の volume_percent に戻す。
+brief_volume_percent = 70
+brief_volume_start_percent = 30
+brief_volume_ramp_sec = 8.0
+
+# 受け取る音声の大きさの上限 (バイト)。60〜90秒の mp3 は 1〜2MB くらい。
+brief_max_bytes = 10485760
+
+# 再生が、この秒数たっても終わらないときは、止める。
+brief_max_play_sec = 300.0
+
+# Pi の時計が NTP で合っていないと分かっているときは、受け付けない (true)。
+# Pi 3 には電池つきの時計が無く、電源を入れた直後は時刻がずれる。有効期限の判定が時計に頼るため。
+brief_require_ntp_sync = true
+
 # ===== ログ =====
 
 # 状態の変化 (HOME/AWAY/帰宅/発声) を日時付きで残すファイル。

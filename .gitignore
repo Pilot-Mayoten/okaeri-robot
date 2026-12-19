@@ -8,4 +8,10 @@ okaeri.log
 # 自分で作った音声ファイルは上げない (声の利用規約があるため)
 okaeri.mp3
 okaeri.wav
+# テスト用・朝ブリーフ用の音声も、リポジトリには上げない
+*.mp3
+*.wav
 okaeri.log.*
+# 朝ブリーフ: 受け取った音声 (予定の要約) と再生済みの記録、発声のロックファイル
+brief/
+okaeri.speech.lock

@@ -1,0 +1,142 @@
+"""朝ブリーフの受け口 (HTTP)。
+
+127.0.0.1 だけで待ち受ける。tailnet からは、`tailscale serve` が HTTPS (MagicDNS 名) で
+中継するので、tailnet の外には出ない。Pi の LAN (自宅 Wi-Fi) からも届かない。
+認証トークン (Authorization: Bearer) で、さらに守る。
+
+  POST /okaeri/v1/brief          音声 (mp3) を送る。ヘッダは docs/muse-brief-api.md を参照
+  GET  /okaeri/v1/brief/<日付>   その日のブリーフの結果を聞く (要トークン)
+  GET  /okaeri/v1/health         疎通確認 (トークン不要。中身は何も返さない)
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+from .brief import BriefService, RequestError, looks_like_mp3, parse_meta
+from .config import Config
+
+log = logging.getLogger("okaeri")
+
+LISTEN_HOST = "127.0.0.1"  # 固定。ここを変えると tailnet の外に出てしまうので、設定項目にしない
+BRIEF_PATH = "/okaeri/v1/brief"
+HEALTH_PATH = "/okaeri/v1/health"
+STATUS_RE = re.compile(r"^/okaeri/v1/brief/(\d{4}-\d{2}-\d{2})$")
+
+
+class BriefServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_handler(service: BriefService, token: str, max_bytes: int) -> type[BaseHTTPRequestHandler]:
+    token_bytes = token.encode("utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # Expect: 100-continue に答えられるように
+        server_version = "okaeri"
+        sys_version = ""
+        timeout = 30  # 送信が止まったまま居座られないように
+
+        def log_message(self, fmt, *args):  # アクセスログは通常の記録に混ぜない
+            log.debug("朝ブリーフ HTTP: " + fmt, *args)
+
+        # --- 応答 ---
+        def _send(self, status: int, body: dict, headers: dict | None = None) -> None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            if status == 503:
+                self.send_header("Retry-After", "60")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _error(self, status: int, code: str, message: str) -> None:
+            self._send(status, {"status": code, "message": message})
+
+        def _authorized(self) -> bool:
+            scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+            ok = scheme.lower() == "bearer" and hmac.compare_digest(value.strip().encode("utf-8"), token_bytes)
+            if not ok:
+                # 理由 (無い・違う) は区別せず、トークンの値も書かない
+                log.warning("朝ブリーフ: 認証に失敗しました (%s %s)", self.command, urlsplit(self.path).path)
+            return ok
+
+        # --- ルーティング ---
+        def do_GET(self) -> None:
+            try:
+                path = urlsplit(self.path).path
+                if path == HEALTH_PATH:
+                    return self._send(200, {"ok": True})
+                m = STATUS_RE.match(path)
+                if not m:
+                    return self._error(404, "not_found", "このパスはありません")
+                if not self._authorized():
+                    return self._error(401, "unauthorized", "認証に失敗しました")
+                self._send(*service.status(m.group(1)))
+            except Exception:
+                log.exception("朝ブリーフの受け口で例外が出ました")
+                self._error(500, "error", "Pi の内部エラーです")
+
+        def do_POST(self) -> None:
+            try:
+                self._post()
+            except Exception:
+                log.exception("朝ブリーフの受け口で例外が出ました")
+                try:
+                    self._error(500, "error", "Pi の内部エラーです")
+                except OSError:
+                    pass
+
+        def _post(self) -> None:
+            if urlsplit(self.path).path != BRIEF_PATH:
+                return self._error(404, "not_found", "このパスはありません")
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                return self._error(411, "length_required", "Content-Length が必要です (chunked は使えません)")
+            raw_len = self.headers.get("Content-Length", "")
+            if not raw_len.isdigit():
+                return self._error(411, "length_required", "Content-Length が必要です")
+            length = int(raw_len)
+            if length > max_bytes:
+                return self._error(413, "too_large", f"音声が大きすぎます (上限 {max_bytes} バイト)")
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return self._error(400, "bad_body", "音声を最後まで受け取れませんでした")
+            # 認証は、本文を読んでから確かめる (先に答えると、送信中の相手に接続が切れたように見えるため)
+            if not self._authorized():
+                return self._error(401, "unauthorized", "認証に失敗しました")
+            try:
+                meta = parse_meta(self.headers.get)
+            except RequestError as e:
+                log.warning("朝ブリーフ: リクエストが正しくありません: %s", e.message)
+                return self._error(e.http_status, e.code, e.message)
+            if not looks_like_mp3(body):
+                log.warning("朝ブリーフ: mp3 ではないデータが届きました (日付=%s)", meta.date)
+                return self._error(415, "not_mp3", "mp3 の音声ではありません")
+            self._send(*service.submit(meta, body))
+
+    return Handler
+
+
+def start_receiver(cfg: Config, service: BriefService) -> BriefServer | None:
+    """受け口を別スレッドで始める。始められなくても、帰宅の挨拶 (v1) は続けるので None を返すだけ。"""
+    try:
+        server = BriefServer((LISTEN_HOST, cfg.brief_port), make_handler(service, cfg.brief_token, cfg.brief_max_bytes))
+    except OSError as e:
+        log.error("朝ブリーフの受け口を始められません (ポート %s): %s。帰宅の挨拶は続けます", cfg.brief_port, e)
+        return None
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5},
+                     name="brief-receiver", daemon=True).start()
+    log.info("朝ブリーフの受け口を始めました (%s:%s。tailscale serve で公開します)", LISTEN_HOST, server.server_address[1])
+    return server

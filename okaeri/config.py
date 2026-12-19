@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import tomllib
-from dataclasses import MISSING, dataclass, fields, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,14 +41,32 @@ class Config:
     open_jtalk_voice: str = (
         "/usr/share/hts-voice/nitech-jp-atr503-m001/nitech_jp_atr503_m001.htsvoice"
     )
+    # --- 発声の直列化 (帰宅の挨拶と朝ブリーフが重ならないようにする) ---
+    speech_gap_sec: float = 1.0
+    speech_lock_file: str = ""  # 設定ファイル経由なら、下の load_config が初期値を補う
+    # --- 朝ブリーフ (v1.1) ---
+    brief_enabled: bool = False
+    # repr=False: 万一 Config を表示・ログしても、トークンが出ないようにする
+    brief_token: str = field(default="", repr=False)
+    brief_port: int = 8787
+    brief_dir: str = "brief"
+    brief_volume_percent: int = 70
+    brief_volume_start_percent: int = 30
+    brief_volume_ramp_sec: float = 8.0
+    brief_max_bytes: int = 10485760
+    brief_max_play_sec: float = 300.0
+    brief_require_ntp_sync: bool = True
     # --- ログ ---
     log_file: str = "okaeri.log"
     log_max_bytes: int = 524288
     log_backup_count: int = 3
 
 
-_POSITIVE_NUMBERS = ("poll_interval_sec", "away_threshold_sec", "log_max_bytes")
-_PATH_KEYS = ("audio_file", "log_file")
+_POSITIVE_NUMBERS = (
+    "poll_interval_sec", "away_threshold_sec", "log_max_bytes", "brief_max_bytes", "brief_max_play_sec",
+)
+_PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file")
+_SECRET_KEYS = ("brief_token",)
 
 
 def _check_types(cfg: Config) -> None:
@@ -63,8 +81,9 @@ def _check_types(cfg: Config) -> None:
         else:
             ok = isinstance(value, expected)
         if not ok:
-            label = {str: "文字列", int: "整数", float: "数値"}[expected]
-            raise ConfigError(f"{f.name} は{label}で書いてください (今の値: {value!r})")
+            label = {str: "文字列", int: "整数", float: "数値", bool: "true か false"}[expected]
+            shown = "(非表示)" if f.name in _SECRET_KEYS else repr(value)
+            raise ConfigError(f"{f.name} は{label}で書いてください (今の値: {shown})")
 
 
 def _validate(cfg: Config) -> None:
@@ -96,6 +115,36 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("volume_percent は 0〜100 にしてください")
     if not cfg.greeting_text.strip():
         raise ConfigError("greeting_text が空です")
+    _validate_brief(cfg)
+
+
+def _validate_brief(cfg: Config) -> None:
+    if cfg.speech_gap_sec < 0:
+        raise ConfigError("speech_gap_sec は 0 以上にしてください")
+    if not 1024 <= cfg.brief_port <= 65535:
+        raise ConfigError("brief_port は 1024〜65535 にしてください")
+    for name in ("brief_volume_percent", "brief_volume_start_percent"):
+        if not 0 <= getattr(cfg, name) <= 100:
+            raise ConfigError(f"{name} は 0〜100 にしてください")
+    if cfg.brief_volume_start_percent > cfg.brief_volume_percent:
+        raise ConfigError("brief_volume_start_percent は brief_volume_percent 以下にしてください (小さく始めて上げる)")
+    if cfg.brief_volume_ramp_sec < 0:
+        raise ConfigError("brief_volume_ramp_sec は 0 以上にしてください")
+    if not cfg.brief_dir.strip():
+        raise ConfigError("brief_dir が空です")
+    if cfg.brief_enabled:
+        token = cfg.brief_token
+        if not token:
+            raise ConfigError(
+                "brief_enabled = true には brief_token が必要です。"
+                "`python3 -m okaeri --gen-token` で作って、config.toml に書いてください"
+            )
+        # 値そのものは、メッセージに出さない
+        if len(token) < 32 or not token.isascii() or not token.isprintable() or token != token.strip() or " " in token:
+            raise ConfigError(
+                "brief_token は、空白を含まない英数字記号の32文字以上にしてください "
+                "(`python3 -m okaeri --gen-token` で作れます)"
+            )
 
 
 def load_config(path: Path | str | None = None) -> Config:
@@ -118,6 +167,10 @@ def load_config(path: Path | str | None = None) -> Config:
     if "phone_ip" not in raw:
         raise ConfigError("phone_ip が設定されていません")
 
+    # 発声のロックファイルは、設定ファイルを経由するときだけ初期値で有効にする
+    # (既存の config.toml に項目が無くても、別プロセスの `--test-sound` と直列化される)。
+    # Config を直接作るテスト等では、ファイルを作らない。
+    raw.setdefault("speech_lock_file", "okaeri.speech.lock")
     try:
         cfg = Config(**raw)
     except TypeError as e:

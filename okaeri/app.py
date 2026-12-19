@@ -12,7 +12,7 @@ from typing import Callable
 
 from .config import Config
 from .detector import Observation, PingDetector
-from .speaker import Speaker
+from .speaker import Speaker, SpeechGate
 from .tracker import Event, State, Tracker
 
 log = logging.getLogger("okaeri")
@@ -88,7 +88,9 @@ def run(cfg: Config, verbose: bool = False) -> int:
     setup_logging(cfg, verbose)
     log.info("おかえりロボ起動 (phone_ip=%s)", cfg.phone_ip)
 
-    speaker = Speaker(cfg)
+    # 帰宅の挨拶と朝ブリーフが、同時に鳴らないようにする (同じゲートを通す)
+    gate = SpeechGate(cfg.speech_gap_sec, cfg.speech_lock_file)
+    speaker = Speaker(cfg, gate=gate)
 
     def on_arrive_home() -> None:
         speaker.say()
@@ -106,6 +108,8 @@ def run(cfg: Config, verbose: bool = False) -> int:
         on_arrive_home,
     )
 
+    receiver = _start_brief(cfg, gate, monitor)
+
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -118,5 +122,25 @@ def run(cfg: Config, verbose: bool = False) -> int:
             log.exception("監視中に例外が出ました (次の周期で再試行します)")
         stop.wait(cfg.poll_interval_sec)
 
+    if receiver is not None:
+        receiver.shutdown()
     log.info("停止します")
     return 0
+
+
+def _start_brief(cfg: Config, gate: SpeechGate, monitor: Monitor):
+    """朝ブリーフ (v1.1) の受け口。設定で有効にしたときだけ。失敗しても、帰宅の挨拶 (v1) は止めない。"""
+    if not cfg.brief_enabled:
+        return None
+    try:
+        from .brief import build_service
+        from .receiver import start_receiver
+
+        def home_state() -> str | None:
+            state = monitor.tracker.state  # 監視スレッドが更新する。1回読むだけなので、ロックは要らない
+            return state.value if state is not None else None
+
+        return start_receiver(cfg, build_service(cfg, gate, home_state))
+    except Exception:
+        log.exception("朝ブリーフを始められませんでした。帰宅の挨拶は続けます")
+        return None
