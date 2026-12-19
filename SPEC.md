@@ -139,7 +139,7 @@ Muse が毎朝作る「朝ブリーフ」を、Pi のスピーカーから読み
 - Pi の受け口は 127.0.0.1 だけで待ち受け、`tailscale serve` が MagicDNS 名の HTTPS として tailnet にだけ見せる
   (Muse がトークンを送れるのは、公的に信頼できる証明書の HTTPS だけのため)。`tailscale funnel` は使わない
 - 認証トークン (Bearer) で守る。トークンは `config.toml` に置き、リポジトリには入れない
-- ACL で、Muse からは Pi の受け口のポート (tcp:443) だけに届くようにすることを推奨する (ユーザーが決めて変更する。README 6)
+- ACL は **タグ方式** で、Muse (`tag:muse`) からは Pi (`tag:okaeri-pi`) の受け口のポート (tcp:443) だけに届くようにする (2026-12-19 にユーザーが決定。変更はユーザーが管理画面で行う。README 6)
 - 送り方・応答は [docs/muse-brief-api.md](docs/muse-brief-api.md)。音声は、日付 (`X-Brief-Date`) と有効期限 (`X-Brief-Expires-At`) のヘッダつきで POST
 
 ### 再生の条件 (安全側)
@@ -166,7 +166,7 @@ Muse が毎朝作る「朝ブリーフ」を、Pi のスピーカーから読み
 
 ### 未決・要確認
 - AWAY でスキップしたブリーフを、帰宅したあとに遅れて再生するか → 現状はしない (仕様どおり「スキップ」)。Muse が、期限内に再送すれば再生される
-- ACL の方式 (タグ方式でよいか)、Pi の tailnet 上の名前
+- Pi の tailnet 上の名前 (README では `okaeri-pi` を勧めている)
 - 音量の初期値
 
 ### 既知の制約
