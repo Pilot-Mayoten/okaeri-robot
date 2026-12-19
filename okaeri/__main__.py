@@ -17,7 +17,7 @@ from . import __version__
 from .app import run, setup_logging
 from .config import ConfigError, load_config
 from .detector import Observation, PingDetector
-from .report import parse, read_log_lines, render
+from .report import parse, parse_transitions, read_log_lines, render
 from .speaker import Speaker
 
 
@@ -63,8 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         if not cfg.log_file:
             print("log_file が空なので、集計できません。config.toml で log_file を設定してください", file=sys.stderr)
             return 3
-        events = parse(read_log_lines(cfg.log_file))
-        print(render(events, datetime.now(), cfg.away_threshold_sec))
+        lines = read_log_lines(cfg.log_file)
+        print(render(parse(lines), datetime.now(), cfg.away_threshold_sec,
+                     transitions=parse_transitions(lines)))
         return 0
 
     if shutil.which("ping") is None:

@@ -12,6 +12,9 @@ from datetime import datetime
 from pathlib import Path
 
 LINE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) INFO 観測: (PRESENT|ABSENT|UNKNOWN)")
+TRANSITION = re.compile(
+    r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) INFO (不在と判定しました|帰宅を検知しました)"
+)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -23,6 +26,18 @@ def parse(lines) -> list[tuple[datetime, str]]:
             events.append((datetime.strptime(m.group(1), TIME_FORMAT), m.group(2)))
     events.sort(key=lambda e: e[0])
     return events
+
+
+def parse_transitions(lines) -> list[tuple[datetime, str]]:
+    """「不在と判定」「帰宅を検知」の記録。帰宅の行は、喋った時のものでもある。"""
+    out = []
+    for line in lines:
+        m = TRANSITION.search(line)
+        if m:
+            label = "不在と判定" if m.group(2).startswith("不在") else "帰宅を検知 (喋った)"
+            out.append((datetime.strptime(m.group(1), TIME_FORMAT), label))
+    out.sort(key=lambda e: e[0])
+    return out
 
 
 def absent_runs(events, now: datetime) -> list[tuple[datetime, float, bool]]:
@@ -50,7 +65,15 @@ def _mmss(sec: float) -> str:
     return f"{sec // 60}分{sec % 60:02d}秒"
 
 
-def render(events, now: datetime, threshold_sec: float, top: int = 5) -> str:
+def _transitions_block(transitions) -> list[str]:
+    if transitions is None:
+        return []
+    if not transitions:
+        return ["", "不在・帰宅の記録: なし (この期間は、不在にも帰宅にもなっていません)"]
+    return ["", "不在・帰宅の記録:"] + [f"  {t:%m/%d %H:%M:%S} {label}" for t, label in transitions]
+
+
+def render(events, now: datetime, threshold_sec: float, top: int = 5, transitions=None) -> str:
     if not events:
         return "観測ログがありません。サービスを動かして、しばらくしてからもう一度実行してください。"
     runs = absent_runs(events, now)
@@ -61,7 +84,7 @@ def render(events, now: datetime, threshold_sec: float, top: int = 5) -> str:
     ]
     if not runs:
         lines.append("ABSENT の区間はありませんでした。")
-        return "\n".join(lines)
+        return "\n".join(lines + _transitions_block(transitions))
     lines.append("")
     lines.append(f"長かった順に上位 {min(top, len(runs))} 件:")
     for i, (start, sec, ongoing) in enumerate(sorted(runs, key=lambda r: -r[1])[:top], 1):
@@ -78,7 +101,7 @@ def render(events, now: datetime, threshold_sec: float, top: int = 5) -> str:
         lines.append("  poll_interval_sec を小さくして、iPhone が起きた瞬間を拾いやすくすることを検討してください。")
     else:
         lines.append("→ 閾値に対して余裕があります。")
-    return "\n".join(lines)
+    return "\n".join(lines + _transitions_block(transitions))
 
 
 def read_log_lines(log_file: str) -> list[str]:
