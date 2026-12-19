@@ -102,6 +102,16 @@ class SpeakerTest(unittest.TestCase):
         self.assertIn("70%", run.calls[0])
         self.assertIn("plughw:CARD=Headphones,DEV=0", run.calls[1])
 
+    def test_plays_wav_with_aplay_on_headphones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "okaeri.wav"
+            wav.write_bytes(b"x")
+            cfg = Config(phone_ip="192.168.1.5", audio_file=str(wav), volume_percent=70)
+            run = FakeRun()
+            self.assertTrue(Speaker(cfg, run).say())
+        self.assertEqual([c[0] for c in run.calls], ["amixer", "aplay"])
+        self.assertEqual(run.calls[1][-3:-1], ["-D", "plughw:CARD=Headphones,DEV=0"])
+
     def test_falls_back_to_tts_when_no_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = FakeRun()

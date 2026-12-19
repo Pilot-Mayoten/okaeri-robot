@@ -1,6 +1,6 @@
 """音声の再生。
 
-第一候補は音声ファイル (okaeri.mp3)。無ければ Open JTalk で読み上げる。
+第一候補は音声ファイル (okaeri.mp3 / okaeri.wav)。無ければ Open JTalk で読み上げる。
 出力先は Pi の 3.5mm ジャック (ALSA の Headphones) に固定する。
 """
 
@@ -39,12 +39,14 @@ class Speaker:
             log.warning("音量を設定できませんでした (そのまま再生します): %s", e)
 
     # --- 再生 ---
-    def _play_mp3(self, path: str) -> bool:
-        cmd = ["mpg123", "-q"]
-        if self.cfg.audio_device:
-            cmd += ["-a", self.cfg.audio_device]
-        cmd.append(path)
-        return self._try(cmd)
+    def _play_file(self, path: str) -> bool:
+        """音声ファイルを再生する。.wav は aplay、それ以外 (.mp3 等) は mpg123 で。"""
+        device = self.cfg.audio_device
+        if Path(path).suffix.lower() == ".wav":
+            cmd = ["aplay", "-q"] + (["-D", device] if device else [])
+        else:
+            cmd = ["mpg123", "-q"] + (["-a", device] if device else [])
+        return self._try(cmd + [path])
 
     def _play_tts(self, text: str) -> bool:
         cfg = self.cfg
@@ -96,7 +98,7 @@ class Speaker:
         self.set_volume()
         audio = self.cfg.audio_file
         if audio and Path(audio).exists():
-            if self._play_mp3(audio):
+            if self._play_file(audio):
                 return True
             log.warning("音声ファイルを再生できなかったので、読み上げに切り替えます")
         else:

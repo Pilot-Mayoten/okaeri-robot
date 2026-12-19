@@ -99,6 +99,29 @@ sudo ./scripts/install.sh uninstall   # 削除
 
 ログは `okaeri.log` (リポジトリ直下) にも残ります。512KB を超えたら切り替わり、古いものは3世代だけ残します。
 
+## 声を変える
+
+音声ファイルがあれば、読み上げより先に、そちらを再生します。何も置かなければ、Pi の読み上げ (機械的な声) になります。かわいい声にするには、PC で音声ファイルを作って、Pi に渡します。
+
+1. PC に、無料の音声合成ソフト [VOICEVOX](https://voicevox.hiroshiba.jp/) を入れます。
+2. 好きなキャラクターの声を選び、「おかえりなさい！」と入力して、WAV で書き出します (名前は `okaeri.wav`)。
+3. Pi に渡します。PC のコマンドプロンプトで、`okaeri.wav` のあるフォルダに移動して、打ちます (ユーザー名とホスト名は、自分の Pi のもの)。
+
+```bash
+scp okaeri.wav ユーザー名@ホスト名.local:~/okaeri-robot/
+```
+
+4. Pi で、`config.toml` の `audio_file = "okaeri.wav"` にして、サービスを再起動します。
+
+```bash
+sudo systemctl restart okaeri
+python3 -m okaeri --test-sound
+```
+
+`.mp3` でも、`.wav` でも使えます。
+
+VOICEVOX のキャラクターの声には、それぞれ利用規約があります。自分の家で使うのは問題ありませんが、公開するときは、クレジット表記 (例: `VOICEVOX:ずんだもん`) が必要です。音声ファイルは `.gitignore` に入れてあり、GitHub には上がりません。
+
 ## 動作確認 (受け入れテスト)
 
 待ち時間を短くしたいときは、`config.toml` の `away_threshold_sec` を一時的に `60` などにして、サービスを再起動します。確認が終わったら `1800` に戻します。

@@ -46,8 +46,9 @@ ping_timeout_sec = 2
 # 帰宅時に喋る文言。音声ファイルが無いとき、読み上げ (Open JTalk) で使う。
 greeting_text = "おかえりなさい！"
 
-# 再生する音声ファイル。相対パスは、この設定ファイルのあるフォルダ基準。
-# ファイルが無い場合は、greeting_text を Open JTalk で読み上げる。
+# 再生する音声ファイル (.mp3 または .wav)。相対パスは、この設定ファイルのあるフォルダ基準。
+# ファイルが無い場合は、greeting_text を Open JTalk で読み上げる (機械的な声)。
+# VOICEVOX などで作った声を使うときは、okaeri.wav を置いて、ここを "okaeri.wav" にする。
 audio_file = "okaeri.mp3"
 
 # 音声の出力先 (ALSA デバイス名)。Pi の 3.5mm ジャックに固定する。
