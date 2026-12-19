@@ -10,6 +10,15 @@ Raspberry Pi で作る「おかえりロボ」。住人が帰宅した時だけ�
 
 詳しい仕様は [SPEC.md](SPEC.md) を見てください。
 
+## 状態
+
+v1 は実装済みで、Raspberry Pi 3B+ 上で systemd サービスとして動いています (2026-12-19 時点)。
+
+- 単体テスト 48 件が通ります。
+- 実機で、再起動後に在宅なら喋らないこと、30分以上の不在のあと帰宅で1回だけ喋ることを確認しています。
+- 実機での測定結果と、そこで決めた値 (確認間隔5秒・不在判定30分) は、[SPEC.md](SPEC.md) の10章にあります。
+- 残る弱点は、iPhone が30分を超えて見えないと、在宅のまま誤って喋る可能性があることです (「制限と注意」を参照)。
+
 ### 誤作動を防ぐ仕組み
 
 | 場面 | 動き |
@@ -46,7 +55,7 @@ cd okaeri-robot
 sudo ./scripts/setup_pi.sh
 ```
 
-入るものは、mp3 再生 (`mpg123`)、`ping`、音量設定 (`amixer`)、`git`、読み上げ (Open JTalk と、辞書・音声) です。読み上げは、`okaeri.mp3` が無いときだけ使います。
+入るものは、mp3 再生 (`mpg123`)、`ping`、音量設定 (`amixer`)、`git`、読み上げ (Open JTalk と、辞書・音声) です。読み上げは、音声ファイル (`okaeri.mp3` / `okaeri.wav`) が無いときだけ使います。
 
 ### 3. 設定を作る
 
@@ -59,7 +68,7 @@ nano config.toml
 
 `config.toml` は `.gitignore` に入っていて、GitHub には上がりません。
 
-音声ファイルを使う場合は、`okaeri.mp3` をこのフォルダに置きます。
+音声ファイルを使う場合は、`okaeri.mp3` か `okaeri.wav` をこのフォルダに置きます (作り方は「声を変える」を見てください)。
 
 ### 4. 確認する
 
@@ -175,5 +184,5 @@ python3 -m unittest discover -s tests -t .
 
 - `okaeri/tracker.py`: 在不在の状態遷移 (時刻と観測だけで動く)
 - `okaeri/detector.py`: `ping` による観測 (PRESENT / ABSENT / UNKNOWN)
-- `okaeri/speaker.py`: 音声の再生 (mp3 → 読み上げの順)
+- `okaeri/speaker.py`: 音声の再生 (音声ファイル (mp3 / wav) → 読み上げの順)
 - `okaeri/app.py`: 監視ループ。帰宅時の処理は `on_arrive_home()` にまとめてあり、v2 の赤外線操作はここに足します
