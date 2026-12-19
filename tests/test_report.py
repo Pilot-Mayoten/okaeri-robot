@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from okaeri.report import absent_runs, parse, parse_transitions, render
+from okaeri.report import absent_runs, parse, parse_transitions, render, since
 
 SAMPLE = """\
 2026-12-19 05:52:21 INFO 観測: ABSENT
@@ -62,6 +62,18 @@ class ReportTest(unittest.TestCase):
         out = render(events, datetime(2026, 12, 19, 7, 0, 0), 600, transitions=[])
         self.assertIn("ABSENT の区間はありませんでした", out)
         self.assertIn("不在・帰宅の記録: なし", out)
+
+    def test_since_drops_older_records_and_says_so(self):
+        lines = SAMPLE.splitlines() + [
+            "2026-12-19 06:30:00 INFO 不在と判定しました (次に iPhone が戻ったら帰宅として喋ります)",
+        ]
+        start = datetime(2026, 12, 19, 6, 0, 0)
+        events, tr = since(parse(lines), start), since(parse_transitions(lines), start)
+        # 05:53 からの 439 秒の区間 (05:53 開始) は窓の外。窓内の ABSENT は 06:01:12 以降だけ
+        out = render(events, datetime(2026, 12, 19, 6, 40, 0), 600, transitions=tr, window_hours=1)
+        self.assertIn("直近 1 時間", out)
+        self.assertNotIn("7分19秒", out)
+        self.assertIn("06:30:00 不在と判定", out)
 
     def test_empty_log(self):
         self.assertIn("ありません", render([], datetime.now(), 600))

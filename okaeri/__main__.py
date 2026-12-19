@@ -4,6 +4,7 @@
                                     終了コード: 0=PRESENT 1=ABSENT 2=UNKNOWN(ネットワーク断) 3=設定エラー
   python3 -m okaeri --test-sound    挨拶を1回だけ再生する
   python3 -m okaeri --report        iPhone が見えなかった時間を、ログから集計する
+  python3 -m okaeri --report --hours 2   ... 直近2時間だけ集計する
 """
 
 from __future__ import annotations
@@ -11,13 +12,13 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import __version__
 from .app import run, setup_logging
 from .config import ConfigError, load_config
 from .detector import Observation, PingDetector
-from .report import parse, parse_transitions, read_log_lines, render
+from .report import parse, parse_transitions, read_log_lines, render, since
 from .speaker import Speaker
 
 
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probe", action="store_true", help="iPhone の見え方を1回確認して終了")
     ap.add_argument("--test-sound", action="store_true", help="挨拶を1回再生して終了")
     ap.add_argument("--report", action="store_true", help="ログから、iPhone が見えなかった時間を集計して終了")
+    ap.add_argument("--hours", type=float, help="--report で、直近の何時間だけを集計するか (例: 2)")
     ap.add_argument("-v", "--verbose", action="store_true", help="詳細ログ")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
@@ -64,8 +66,13 @@ def main(argv: list[str] | None = None) -> int:
             print("log_file が空なので、集計できません。config.toml で log_file を設定してください", file=sys.stderr)
             return 3
         lines = read_log_lines(cfg.log_file)
-        print(render(parse(lines), datetime.now(), cfg.away_threshold_sec,
-                     transitions=parse_transitions(lines)))
+        events, transitions = parse(lines), parse_transitions(lines)
+        now = datetime.now()
+        if args.hours:
+            start = now - timedelta(hours=args.hours)
+            events, transitions = since(events, start), since(transitions, start)
+        print(render(events, now, cfg.away_threshold_sec, transitions=transitions,
+                     window_hours=args.hours))
         return 0
 
     if shutil.which("ping") is None:

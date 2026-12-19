@@ -126,7 +126,13 @@ iPhone は、画面を消して眠ると、ping に応答しなくなります�
 python3 -m okaeri --report
 ```
 
-`ABSENT` が続いた時間が長い順に出て、閾値までの余裕も分かります。余裕が少ないときは、`config.toml` で次を調整します。
+`ABSENT` が続いた時間が長い順に出て、閾値までの余裕も分かります。直近の数時間だけ見たいときは、`--hours` をつけます (設定を変えた後の確認などに便利です)。
+
+```bash
+python3 -m okaeri --report --hours 2
+```
+
+余裕が少ないときは、`config.toml` で次を調整します。
 
 - `poll_interval_sec` を小さくする (例: 5)。iPhone が一瞬だけ起きたときを、拾いやすくなります
 - `away_threshold_sec` を大きくする。ただし、その時間より短い外出では、帰宅しても喋らなくなります

@@ -40,6 +40,11 @@ def parse_transitions(lines) -> list[tuple[datetime, str]]:
     return out
 
 
+def since(items, start: datetime):
+    """start 以降の記録だけを残す。(events も transitions も、先頭が時刻のタプル)"""
+    return [x for x in items if x[0] >= start]
+
+
 def absent_runs(events, now: datetime) -> list[tuple[datetime, float, bool]]:
     """ABSENT の連続区間を (開始, 秒数, 継続中か) で返す。
 
@@ -73,12 +78,20 @@ def _transitions_block(transitions) -> list[str]:
     return ["", "不在・帰宅の記録:"] + [f"  {t:%m/%d %H:%M:%S} {label}" for t, label in transitions]
 
 
-def render(events, now: datetime, threshold_sec: float, top: int = 5, transitions=None) -> str:
+def render(
+    events,
+    now: datetime,
+    threshold_sec: float,
+    top: int = 5,
+    transitions=None,
+    window_hours: float | None = None,
+) -> str:
     if not events:
         return "観測ログがありません。サービスを動かして、しばらくしてからもう一度実行してください。"
     runs = absent_runs(events, now)
+    scope = f"直近 {window_hours:g} 時間" if window_hours else "全期間"
     lines = [
-        f"観測ログ: {events[0][0]:%Y-%m-%d %H:%M} 〜 {events[-1][0]:%Y-%m-%d %H:%M}"
+        f"観測ログ ({scope}): {events[0][0]:%Y-%m-%d %H:%M} 〜 {events[-1][0]:%Y-%m-%d %H:%M}"
         f" (ABSENT が続いた区間: {len(runs)} 回)",
         f"「不在」と判定されるのは、ABSENT が {int(threshold_sec)} 秒 ({_mmss(threshold_sec)}) 以上続いたとき",
     ]
