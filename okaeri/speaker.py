@@ -39,6 +39,24 @@ class Speaker:
             log.warning("音量を設定できませんでした (そのまま再生します): %s", e)
 
     # --- 再生 ---
+    def _find_audio(self) -> str | None:
+        """設定の音声ファイルを探す。無ければ、拡張子だけ違うもの (.mp3 / .wav) を探す。
+
+        okaeri.mp3 の設定のまま okaeri.wav を置いても、設定を書き換えずに使える。
+        """
+        audio = self.cfg.audio_file
+        if not audio:
+            return None
+        path = Path(audio)
+        if path.exists():
+            return str(path)
+        for ext in (".mp3", ".wav"):
+            alt = path.with_suffix(ext)
+            if alt != path and alt.exists():
+                log.info("%s がないので、%s を使います", path.name, alt.name)
+                return str(alt)
+        return None
+
     def _play_file(self, path: str) -> bool:
         """音声ファイルを再生する。.wav は aplay、それ以外 (.mp3 等) は mpg123 で。"""
         device = self.cfg.audio_device
@@ -96,13 +114,13 @@ class Speaker:
     def say(self) -> bool:
         """挨拶を再生する。成功したら True。"""
         self.set_volume()
-        audio = self.cfg.audio_file
-        if audio and Path(audio).exists():
+        audio = self._find_audio()
+        if audio:
             if self._play_file(audio):
                 return True
             log.warning("音声ファイルを再生できなかったので、読み上げに切り替えます")
         else:
-            log.info("音声ファイルがないので、読み上げで代用します: %s", audio)
+            log.info("音声ファイルがないので、読み上げで代用します: %s", self.cfg.audio_file)
         if self._play_tts(self.cfg.greeting_text):
             return True
         log.error("音声を出せませんでした。okaeri.mp3 を置くか、mpg123 / open-jtalk を確認してください")

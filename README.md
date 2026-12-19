@@ -111,14 +111,14 @@ sudo ./scripts/install.sh uninstall   # 削除
 scp okaeri.wav ユーザー名@ホスト名.local:~/okaeri-robot/
 ```
 
-4. Pi で、`config.toml` の `audio_file = "okaeri.wav"` にして、サービスを再起動します。
+4. Pi で、`okaeri-robot` フォルダに `okaeri.wav` が届いたら、サービスを再起動して、音を確認します。`config.toml` は書き換えなくて大丈夫です (`okaeri.mp3` が無ければ、`okaeri.wav` を自動で探します)。
 
 ```bash
 sudo systemctl restart okaeri
 python3 -m okaeri --test-sound
 ```
 
-`.mp3` でも、`.wav` でも使えます。
+`.mp3` でも `.wav` でも使えます。両方あるときは、`config.toml` の `audio_file` で指定した名前 (初期値は `okaeri.mp3`) が優先です。
 
 VOICEVOX のキャラクターの声には、それぞれ利用規約があります。自分の家で使うのは問題ありませんが、公開するときは、クレジット表記 (例: `VOICEVOX:ずんだもん`) が必要です。音声ファイルは `.gitignore` に入れてあり、GitHub には上がりません。
 

@@ -112,6 +112,24 @@ class SpeakerTest(unittest.TestCase):
         self.assertEqual([c[0] for c in run.calls], ["amixer", "aplay"])
         self.assertEqual(run.calls[1][-3:-1], ["-D", "plughw:CARD=Headphones,DEV=0"])
 
+    def test_wav_is_found_even_when_config_says_mp3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "okaeri.wav").write_bytes(b"x")
+            cfg = Config(phone_ip="192.168.1.5", audio_file=str(Path(tmp) / "okaeri.mp3"))
+            run = FakeRun()
+            self.assertTrue(Speaker(cfg, run).say())
+        self.assertEqual([c[0] for c in run.calls], ["amixer", "aplay"])
+        self.assertTrue(run.calls[1][-1].endswith("okaeri.wav"))
+
+    def test_configured_file_wins_when_both_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "okaeri.wav").write_bytes(b"x")
+            (Path(tmp) / "okaeri.mp3").write_bytes(b"x")
+            cfg = Config(phone_ip="192.168.1.5", audio_file=str(Path(tmp) / "okaeri.mp3"))
+            run = FakeRun()
+            Speaker(cfg, run).say()
+        self.assertEqual([c[0] for c in run.calls], ["amixer", "mpg123"])
+
     def test_falls_back_to_tts_when_no_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = FakeRun()
