@@ -18,8 +18,8 @@ class ConfigTest(unittest.TestCase):
     def test_example_config_loads(self):
         root = Path(__file__).resolve().parent.parent
         cfg = load_config(root / "config.example.toml")
-        self.assertEqual(cfg.away_threshold_sec, 600)
-        self.assertEqual(cfg.poll_interval_sec, 20)
+        self.assertEqual(cfg.away_threshold_sec, 1800)
+        self.assertEqual(cfg.poll_interval_sec, 5)
         self.assertEqual(cfg.arrive_confirm_count, 2)
         self.assertEqual(cfg.greeting_text, "おかえりなさい！")
 

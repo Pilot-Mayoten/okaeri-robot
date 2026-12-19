@@ -24,8 +24,8 @@ class Config:
     # --- 検知 ---
     phone_ip: str
     network_check_host: str = ""
-    poll_interval_sec: float = 20.0
-    away_threshold_sec: float = 600.0
+    poll_interval_sec: float = 5.0
+    away_threshold_sec: float = 1800.0
     arrive_confirm_count: int = 2
     startup_settle_sec: float = 60.0
     ping_attempts: int = 3
