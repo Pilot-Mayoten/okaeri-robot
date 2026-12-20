@@ -52,6 +52,9 @@ class Monitor:
         self.on_arrive_home = on_arrive_home
         self._last_obs: Observation | None = None
         self._settle_deadline: float | None = None
+        # 監視スレッド (ping) と受け口のスレッド (iPhone からの通知) が、同じ tracker を触るので守る。
+        # ロックを持ったまま、遅い処理 (ping・発声) はしない。
+        self._lock = threading.Lock()
 
     def step(self, now: float) -> Event | None:
         obs = self.detector.observe()
@@ -68,7 +71,8 @@ class Monitor:
             if obs is Observation.ABSENT and now < self._settle_deadline:
                 return None
 
-        event = self.tracker.update(obs, now)
+        with self._lock:
+            event = self.tracker.update(obs, now)
         if event is Event.INITIAL_HOME:
             log.info("初期状態: HOME (在宅)。喋りません")
         elif event is Event.INITIAL_AWAY:
@@ -82,6 +86,33 @@ class Monitor:
             except Exception:
                 log.exception("帰宅時の処理で例外が出ました (監視は続けます)")
         return event
+
+    def phone_arrived(self) -> tuple[str, str]:
+        """iPhone 自身からの「家の Wi-Fi に入った」通知。(結果, 理由) を返す。
+
+        ping が iPhone を見失っていても (IP が変わったときなど) 帰宅を拾うための入口。
+        Pi が不在 (AWAY) と思っているときだけ帰宅として扱い、喋る。
+        すでに在宅 (HOME) と思っているとき・起動直後で状態が未確定のときは、喋らない。
+        発声は別スレッドで行う (ほかの発声を待つことがあり、通知への返事を待たせないため)。
+        """
+        with self._lock:
+            state = self.tracker.state
+            if state is None:
+                return "ignored", "not_ready"
+            if state is State.HOME:
+                return "ignored", "already_home"
+            event = self.tracker.arrive_from_phone()
+        if event is not Event.ARRIVED:  # 上で AWAY を確かめたので、通常は来ない
+            return "ignored", "not_away"
+        log.info("帰宅を検知しました (iPhone からの通知)")
+        threading.Thread(target=self._greet, name="phone-arrival-greeting", daemon=True).start()
+        return "greeted", "arrived"
+
+    def _greet(self) -> None:
+        try:
+            self.on_arrive_home()
+        except Exception:
+            log.exception("帰宅時の処理で例外が出ました (監視は続けます)")
 
 
 def run(cfg: Config, verbose: bool = False) -> int:
@@ -108,7 +139,7 @@ def run(cfg: Config, verbose: bool = False) -> int:
         on_arrive_home,
     )
 
-    receiver = _start_brief(cfg, gate, monitor)
+    receiver = _start_receiver(cfg, gate, monitor)
 
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -128,19 +159,24 @@ def run(cfg: Config, verbose: bool = False) -> int:
     return 0
 
 
-def _start_brief(cfg: Config, gate: SpeechGate, monitor: Monitor):
-    """朝ブリーフ (v1.1) の受け口。設定で有効にしたときだけ。失敗しても、帰宅の挨拶 (v1) は止めない。"""
-    if not cfg.brief_enabled:
+def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor):
+    """受け口 (HTTP)。朝ブリーフ (v1.1) か、iPhone からの帰宅通知のどちらかを使うときだけ始める。
+    失敗しても、帰宅の挨拶 (v1) は止めない。"""
+    if not cfg.brief_enabled and not cfg.arrive_token:
         return None
     try:
-        from .brief import build_service
         from .receiver import start_receiver
 
-        def home_state() -> str | None:
-            state = monitor.tracker.state  # 監視スレッドが更新する。1回読むだけなので、ロックは要らない
-            return state.value if state is not None else None
+        service = None
+        if cfg.brief_enabled:
+            from .brief import build_service
 
-        return start_receiver(cfg, build_service(cfg, gate, home_state))
+            def home_state() -> str | None:
+                state = monitor.tracker.state  # 監視スレッドが更新する。1回読むだけなので、ロックは要らない
+                return state.value if state is not None else None
+
+            service = build_service(cfg, gate, home_state)
+        return start_receiver(cfg, service, on_phone_arrived=monitor.phone_arrived if cfg.arrive_token else None)
     except Exception:
-        log.exception("朝ブリーフを始められませんでした。帰宅の挨拶は続けます")
+        log.exception("受け口を始められませんでした。帰宅の挨拶は続けます")
         return None

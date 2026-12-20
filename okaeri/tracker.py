@@ -5,6 +5,8 @@ SPEC 4章の通り:
   AWAY -> HOME: confirm_count 回連続で見えたら帰宅。ここだけ ARRIVED を返す
   最初の確定した観測: その時点の在不在を初期状態にする。喋らない
   UNKNOWN (ネットワーク断): 状態を変えない。不在時間の計測と連続カウントは仕切り直す
+  iPhone からの「帰ったよ」通知 (arrive_from_phone): AWAY のときだけ、すぐ HOME に戻して ARRIVED を返す。
+    HOME のとき・初期状態がまだ決まっていないときは、何もしない (誤って喋らないため)
 """
 
 from __future__ import annotations
@@ -70,3 +72,16 @@ class Tracker:
         else:
             self._streak = 0
         return None
+
+    def arrive_from_phone(self) -> Event | None:
+        """iPhone 自身が「家の Wi-Fi に入った」と知らせてきたとき。
+
+        ping が見えなくても (iPhone の IP が変わったときなど) 帰宅を拾うための入口。
+        AWAY のときだけ帰宅として確定する。HOME (すでに在宅) や、初期状態が未確定のときは None。
+        """
+        if self.state is not State.AWAY:
+            return None
+        self.state = State.HOME
+        self._absent_since = None
+        self._streak = 0
+        return Event.ARRIVED

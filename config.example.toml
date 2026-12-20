@@ -116,6 +116,19 @@ brief_max_play_sec = 300.0
 # Pi 3 には電池つきの時計が無く、電源を入れた直後は時刻がずれる。有効期限の判定が時計に頼るため。
 brief_require_ntp_sync = true
 
+# ===== iPhone からの帰宅通知 (v1.2) =====
+# iPhone の IP が変わると、上の phone_ip への ping が届かなくなり、帰っても検知できない。
+# そこで、iPhone が家の Wi-Fi に入ったときに、ショートカットから Pi へ「帰ったよ」と知らせる。
+# 受け口は朝ブリーフと同じ (brief_port・tailscale serve)。朝ブリーフを使わなくても使える。
+# 空 ("") なら、この機能は使わない (何も待ち受けない)。手順は README の「iPhone からの帰宅通知 (v1.2)」。
+#
+# 通知で喋るのは、Pi が「不在 (AWAY)」と思っているときだけ。在宅 (HOME) と思っているときは無視する。
+#
+# 認証トークン。`python3 -m okaeri --gen-token` で作った、32文字以上の文字列を書く (brief_token とは別の値)。
+# この config.toml は .gitignore に入っていて、GitHub には上がらない。人に見せない。
+# iPhone のショートカットにも同じ値を書く (そのショートカットは、人に共有しない)。
+arrive_token = ""
+
 # ===== ログ =====
 
 # 状態の変化 (HOME/AWAY/帰宅/発声) を日時付きで残すファイル。

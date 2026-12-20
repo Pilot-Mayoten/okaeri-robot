@@ -6,6 +6,7 @@
 
   POST /okaeri/v1/brief          音声 (mp3) を送る。ヘッダは docs/muse-brief-api.md を参照
   GET  /okaeri/v1/brief/<日付>   その日のブリーフの結果を聞く (要トークン)
+  POST /okaeri/v1/arrived        iPhone が「家の Wi-Fi に入った」と知らせる (arrive_token)。本文は空でよい
   GET  /okaeri/v1/health         疎通確認 (トークン不要。中身は何も返さない)
 """
 
@@ -17,6 +18,7 @@ import logging
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable
 from urllib.parse import urlsplit
 
 from .brief import BriefService, RequestError, looks_like_mp3, parse_meta
@@ -26,7 +28,9 @@ log = logging.getLogger("okaeri")
 
 LISTEN_HOST = "127.0.0.1"  # 固定。ここを変えると tailnet の外に出てしまうので、設定項目にしない
 BRIEF_PATH = "/okaeri/v1/brief"
+ARRIVED_PATH = "/okaeri/v1/arrived"
 HEALTH_PATH = "/okaeri/v1/health"
+ARRIVED_MAX_BODY = 1024  # 通知の本文は使わない。大きなものは受け付けない
 STATUS_RE = re.compile(r"^/okaeri/v1/brief/(\d{4}-\d{2}-\d{2})$")
 
 
@@ -35,8 +39,16 @@ class BriefServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def make_handler(service: BriefService, token: str, max_bytes: int) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    service: BriefService | None,
+    token: str,
+    max_bytes: int,
+    *,
+    arrive_token: str = "",
+    on_phone_arrived: Callable[[], tuple[str, str]] | None = None,
+) -> type[BaseHTTPRequestHandler]:
     token_bytes = token.encode("utf-8")
+    arrive_token_bytes = arrive_token.encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"  # Expect: 100-continue に答えられるように
@@ -65,12 +77,16 @@ def make_handler(service: BriefService, token: str, max_bytes: int) -> type[Base
         def _error(self, status: int, code: str, message: str) -> None:
             self._send(status, {"status": code, "message": message})
 
-        def _authorized(self) -> bool:
+        def _authorized(self, expected: bytes | None = None) -> bool:
+            expected = token_bytes if expected is None else expected
             scheme, _, value = self.headers.get("Authorization", "").partition(" ")
-            ok = scheme.lower() == "bearer" and hmac.compare_digest(value.strip().encode("utf-8"), token_bytes)
+            # 空のトークン (その機能を使わない設定) には、何を送られても通さない
+            ok = bool(expected) and scheme.lower() == "bearer" and hmac.compare_digest(
+                value.strip().encode("utf-8"), expected
+            )
             if not ok:
                 # 理由 (無い・違う) は区別せず、トークンの値も書かない
-                log.warning("朝ブリーフ: 認証に失敗しました (%s %s)", self.command, urlsplit(self.path).path)
+                log.warning("受け口: 認証に失敗しました (%s %s)", self.command, urlsplit(self.path).path)
             return ok
 
         # --- ルーティング ---
@@ -79,7 +95,7 @@ def make_handler(service: BriefService, token: str, max_bytes: int) -> type[Base
                 path = urlsplit(self.path).path
                 if path == HEALTH_PATH:
                     return self._send(200, {"ok": True})
-                m = STATUS_RE.match(path)
+                m = STATUS_RE.match(path) if service is not None else None
                 if not m:
                     return self._error(404, "not_found", "このパスはありません")
                 if not self._authorized():
@@ -100,7 +116,10 @@ def make_handler(service: BriefService, token: str, max_bytes: int) -> type[Base
                     pass
 
         def _post(self) -> None:
-            if urlsplit(self.path).path != BRIEF_PATH:
+            path = urlsplit(self.path).path
+            if path == ARRIVED_PATH and on_phone_arrived is not None:
+                return self._arrived()
+            if path != BRIEF_PATH or service is None:
                 return self._error(404, "not_found", "このパスはありません")
             if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 return self._error(411, "length_required", "Content-Length が必要です (chunked は使えません)")
@@ -126,17 +145,41 @@ def make_handler(service: BriefService, token: str, max_bytes: int) -> type[Base
                 return self._error(415, "not_mp3", "mp3 の音声ではありません")
             self._send(*service.submit(meta, body))
 
+        def _arrived(self) -> None:
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                return self._error(411, "length_required", "Content-Length が必要です (chunked は使えません)")
+            raw_len = self.headers.get("Content-Length", "0") or "0"  # 本文なしの POST でもよい
+            if not raw_len.isdigit() or int(raw_len) > ARRIVED_MAX_BODY:
+                return self._error(413, "too_large", "本文は使いません (空で送ってください)")
+            self.rfile.read(int(raw_len))  # 読み捨てる (先に答えると、送信中の相手に接続が切れたように見えるため)
+            if not self._authorized(arrive_token_bytes):
+                return self._error(401, "unauthorized", "認証に失敗しました")
+            status, reason = on_phone_arrived()
+            log.info("iPhone からの帰宅通知: %s (%s)", status, reason)
+            self._send(200, {"status": status, "reason": reason})
+
     return Handler
 
 
-def start_receiver(cfg: Config, service: BriefService) -> BriefServer | None:
+def start_receiver(
+    cfg: Config,
+    service: BriefService | None,
+    on_phone_arrived: Callable[[], tuple[str, str]] | None = None,
+) -> BriefServer | None:
     """受け口を別スレッドで始める。始められなくても、帰宅の挨拶 (v1) は続けるので None を返すだけ。"""
     try:
-        server = BriefServer((LISTEN_HOST, cfg.brief_port), make_handler(service, cfg.brief_token, cfg.brief_max_bytes))
+        handler = make_handler(
+            service,
+            cfg.brief_token,
+            cfg.brief_max_bytes,
+            arrive_token=cfg.arrive_token,
+            on_phone_arrived=on_phone_arrived,
+        )
+        server = BriefServer((LISTEN_HOST, cfg.brief_port), handler)
     except OSError as e:
-        log.error("朝ブリーフの受け口を始められません (ポート %s): %s。帰宅の挨拶は続けます", cfg.brief_port, e)
+        log.error("受け口を始められません (ポート %s): %s。帰宅の挨拶は続けます", cfg.brief_port, e)
         return None
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5},
                      name="brief-receiver", daemon=True).start()
-    log.info("朝ブリーフの受け口を始めました (%s:%s。tailscale serve で公開します)", LISTEN_HOST, server.server_address[1])
+    log.info("受け口を始めました (%s:%s。tailscale serve で公開します)", LISTEN_HOST, server.server_address[1])
     return server

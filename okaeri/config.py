@@ -56,6 +56,9 @@ class Config:
     brief_max_bytes: int = 10485760
     brief_max_play_sec: float = 300.0
     brief_require_ntp_sync: bool = True
+    # --- iPhone からの帰宅通知 (ping が iPhone を見失っても帰宅を拾う) ---
+    # 空なら使わない。受け口は朝ブリーフと同じ (brief_port・tailscale serve)。
+    arrive_token: str = field(default="", repr=False)
     # --- ログ ---
     log_file: str = "okaeri.log"
     log_max_bytes: int = 524288
@@ -66,7 +69,7 @@ _POSITIVE_NUMBERS = (
     "poll_interval_sec", "away_threshold_sec", "log_max_bytes", "brief_max_bytes", "brief_max_play_sec",
 )
 _PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file")
-_SECRET_KEYS = ("brief_token",)
+_SECRET_KEYS = ("brief_token", "arrive_token")
 
 
 def _check_types(cfg: Config) -> None:
@@ -116,6 +119,7 @@ def _validate(cfg: Config) -> None:
     if not cfg.greeting_text.strip():
         raise ConfigError("greeting_text が空です")
     _validate_brief(cfg)
+    _validate_arrive(cfg)
 
 
 def _validate_brief(cfg: Config) -> None:
@@ -145,6 +149,23 @@ def _validate_brief(cfg: Config) -> None:
                 "brief_token は、空白を含まない英数字記号の32文字以上にしてください "
                 "(`python3 -m okaeri --gen-token` で作れます)"
             )
+
+
+def _token_problem(token: str) -> bool:
+    # 値そのものは、メッセージに出さない
+    return len(token) < 32 or not token.isascii() or not token.isprintable() or token != token.strip() or " " in token
+
+
+def _validate_arrive(cfg: Config) -> None:
+    if not cfg.arrive_token:
+        return
+    if _token_problem(cfg.arrive_token):
+        raise ConfigError(
+            "arrive_token は、空白を含まない英数字記号の32文字以上にしてください "
+            "(`python3 -m okaeri --gen-token` で作れます)"
+        )
+    if cfg.arrive_token == cfg.brief_token:
+        raise ConfigError("arrive_token は brief_token と別の値にしてください (Muse と iPhone で使い回さない)")
 
 
 def load_config(path: Path | str | None = None) -> Config:
