@@ -82,7 +82,7 @@ class MonitorPhoneTest(unittest.TestCase):
     def test_away_then_phone_notice_speaks(self):
         mon, spoken, done = monitor([A])
         mon.step(0)  # INITIAL_AWAY
-        self.assertEqual(mon.phone_arrived(), ("greeted", "arrived"))
+        self.assertEqual(mon.phone_arrived(), ("greeted", "arrived", "none"))
         self.assertTrue(done.wait(2))
         self.assertEqual(spoken, [1])
         self.assertEqual(mon.tracker.state, State.HOME)
@@ -90,13 +90,13 @@ class MonitorPhoneTest(unittest.TestCase):
     def test_home_phone_notice_is_silent(self):
         mon, spoken, done = monitor([P])
         mon.step(0)
-        self.assertEqual(mon.phone_arrived(), ("ignored", "already_home"))
+        self.assertEqual(mon.phone_arrived(), ("ignored", "already_home", "none"))
         self.assertFalse(done.wait(0.2))
         self.assertEqual(spoken, [])
 
     def test_before_ready_is_silent(self):
         mon, spoken, done = monitor([])
-        self.assertEqual(mon.phone_arrived(), ("ignored", "not_ready"))
+        self.assertEqual(mon.phone_arrived(), ("ignored", "not_ready", "none"))
         self.assertEqual(spoken, [])
 
     def test_repeated_notice_speaks_only_once(self):
@@ -105,7 +105,7 @@ class MonitorPhoneTest(unittest.TestCase):
         first = mon.phone_arrived()
         second = mon.phone_arrived()
         self.assertEqual(first[0], "greeted")
-        self.assertEqual(second, ("ignored", "already_home"))
+        self.assertEqual(second, ("ignored", "already_home", "none"))
         self.assertTrue(done.wait(2))
         time.sleep(0.1)
         self.assertEqual(spoken, [1])
@@ -126,9 +126,9 @@ class HttpPhoneTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
 
-        def on_arrived():
-            self.calls.append(1)
-            return "greeted", "arrived"
+        def on_arrived(phone_ip):
+            self.calls.append(phone_ip)
+            return "greeted", "arrived", "none"
 
         handler = make_handler(None, "", 1000, arrive_token=ARRIVE, on_phone_arrived=on_arrived)
         self.server = BriefServer(("127.0.0.1", 0), handler)
@@ -152,7 +152,7 @@ class HttpPhoneTest(unittest.TestCase):
     def test_ok_with_empty_body(self):
         status, body = self.req("POST", "/okaeri/v1/arrived", headers=self.auth())
         self.assertEqual((status, body["status"]), (200, "greeted"))
-        self.assertEqual(self.calls, [1])
+        self.assertEqual(self.calls, [None])
 
     def test_ok_with_small_json_body_which_is_ignored(self):
         h = {**self.auth(), "Content-Type": "application/json"}

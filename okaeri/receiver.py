@@ -6,7 +6,7 @@
 
   POST /okaeri/v1/brief          音声 (mp3) を送る。ヘッダは docs/muse-brief-api.md を参照
   GET  /okaeri/v1/brief/<日付>   その日のブリーフの結果を聞く (要トークン)
-  POST /okaeri/v1/arrived        iPhone が「家の Wi-Fi に入った」と知らせる (arrive_token)。本文は空でよい
+  POST /okaeri/v1/arrived        iPhone が「家の Wi-Fi に入った」と知らせる (arrive_token)。本文は空でも、{"phone_ip": "..."} でもよい
   GET  /okaeri/v1/health         疎通確認 (トークン不要。中身は何も返さない)
 """
 
@@ -30,8 +30,26 @@ LISTEN_HOST = "127.0.0.1"  # 固定。ここを変えると tailnet の外に出
 BRIEF_PATH = "/okaeri/v1/brief"
 ARRIVED_PATH = "/okaeri/v1/arrived"
 HEALTH_PATH = "/okaeri/v1/health"
-ARRIVED_MAX_BODY = 1024  # 通知の本文は使わない。大きなものは受け付けない
+ARRIVED_MAX_BODY = 1024  # 通知の本文は IP だけ。大きなものは受け付けない
 STATUS_RE = re.compile(r"^/okaeri/v1/brief/(\d{4}-\d{2}-\d{2})$")
+
+
+def extract_phone_ip(body: bytes) -> object:
+    """通知の本文から、iPhone の IP を取り出す。なければ None。値の検査は、受け取る側 (phone_ip.py) がする。
+
+    JSON オブジェクトの "phone_ip"、または本文が IP だけの文字列、のどちらでもよい。
+    読めない本文でも、例外にはしない (帰宅の通知そのものは止めないため)。
+    """
+    text = body.decode("utf-8", errors="replace").strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text  # JSON ではない: 本文そのものを候補にする (IP でなければ、検査で捨てられる)
+    if isinstance(data, dict):
+        return data.get("phone_ip")
+    return data if isinstance(data, str) else None
 
 
 class BriefServer(ThreadingHTTPServer):
@@ -45,7 +63,7 @@ def make_handler(
     max_bytes: int,
     *,
     arrive_token: str = "",
-    on_phone_arrived: Callable[[], tuple[str, str]] | None = None,
+    on_phone_arrived: Callable[[object], tuple[str, str, str]] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     token_bytes = token.encode("utf-8")
     arrive_token_bytes = arrive_token.encode("utf-8")
@@ -150,13 +168,14 @@ def make_handler(
                 return self._error(411, "length_required", "Content-Length が必要です (chunked は使えません)")
             raw_len = self.headers.get("Content-Length", "0") or "0"  # 本文なしの POST でもよい
             if not raw_len.isdigit() or int(raw_len) > ARRIVED_MAX_BODY:
-                return self._error(413, "too_large", "本文は使いません (空で送ってください)")
-            self.rfile.read(int(raw_len))  # 読み捨てる (先に答えると、送信中の相手に接続が切れたように見えるため)
+                return self._error(413, "too_large", f"本文が大きすぎます (上限 {ARRIVED_MAX_BODY} バイト)")
+            # 先に読み切る (認証の答えを先に返すと、送信中の相手に接続が切れたように見えるため)
+            body = self.rfile.read(int(raw_len))
             if not self._authorized(arrive_token_bytes):
                 return self._error(401, "unauthorized", "認証に失敗しました")
-            status, reason = on_phone_arrived()
-            log.info("iPhone からの帰宅通知: %s (%s)", status, reason)
-            self._send(200, {"status": status, "reason": reason})
+            status, reason, ip_status = on_phone_arrived(extract_phone_ip(body))
+            log.info("iPhone からの帰宅通知: %s (%s) phone_ip=%s", status, reason, ip_status)
+            self._send(200, {"status": status, "reason": reason, "phone_ip": ip_status})
 
     return Handler
 
@@ -164,7 +183,7 @@ def make_handler(
 def start_receiver(
     cfg: Config,
     service: BriefService | None,
-    on_phone_arrived: Callable[[], tuple[str, str]] | None = None,
+    on_phone_arrived: Callable[[object], tuple[str, str, str]] | None = None,
 ) -> BriefServer | None:
     """受け口を別スレッドで始める。始められなくても、帰宅の挨拶 (v1) は続けるので None を返すだけ。"""
     try:

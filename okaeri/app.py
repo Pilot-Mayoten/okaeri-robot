@@ -12,6 +12,7 @@ from typing import Callable
 
 from .config import Config
 from .detector import Observation, PingDetector
+from .phone_ip import PhoneIpKeeper, resolve_phone_ip
 from .speaker import Speaker, SpeechGate
 from .tracker import Event, State, Tracker
 
@@ -45,11 +46,13 @@ class Monitor:
         detector: PingDetector,
         tracker: Tracker,
         on_arrive_home: Callable[[], None],
+        ip_keeper: PhoneIpKeeper | None = None,
     ):
         self.cfg = cfg
         self.detector = detector
         self.tracker = tracker
         self.on_arrive_home = on_arrive_home
+        self.ip_keeper = ip_keeper
         self._last_obs: Observation | None = None
         self._settle_deadline: float | None = None
         # 監視スレッド (ping) と受け口のスレッド (iPhone からの通知) が、同じ tracker を触るので守る。
@@ -87,26 +90,36 @@ class Monitor:
                 log.exception("帰宅時の処理で例外が出ました (監視は続けます)")
         return event
 
-    def phone_arrived(self) -> tuple[str, str]:
-        """iPhone 自身からの「家の Wi-Fi に入った」通知。(結果, 理由) を返す。
+    def phone_arrived(self, phone_ip: object = None) -> tuple[str, str, str]:
+        """iPhone 自身からの「家の Wi-Fi に入った」通知。(結果, 理由, phone_ip の扱い) を返す。
+
+        通知に iPhone の IP が添えられていれば、帰宅の判断とは別に、ping の相手を直す
+        (在宅中の通知でも直す)。IP の部分が壊れていても、帰宅の判断は止めない。
 
         ping が iPhone を見失っていても (IP が変わったときなど) 帰宅を拾うための入口。
         Pi が不在 (AWAY) と思っているときだけ帰宅として扱い、喋る。
         すでに在宅 (HOME) と思っているとき・起動直後で状態が未確定のときは、喋らない。
         発声は別スレッドで行う (ほかの発声を待つことがあり、通知への返事を待たせないため)。
         """
+        ip_status = "none"
+        if self.ip_keeper is not None:
+            try:
+                ip_status = self.ip_keeper.offer(phone_ip)
+            except Exception:
+                log.exception("phone_ip の更新で例外が出ました (帰宅の判断は続けます)")
+                ip_status = "error"
         with self._lock:
             state = self.tracker.state
             if state is None:
-                return "ignored", "not_ready"
+                return "ignored", "not_ready", ip_status
             if state is State.HOME:
-                return "ignored", "already_home"
+                return "ignored", "already_home", ip_status
             event = self.tracker.arrive_from_phone()
         if event is not Event.ARRIVED:  # 上で AWAY を確かめたので、通常は来ない
-            return "ignored", "not_away"
+            return "ignored", "not_away", ip_status
         log.info("帰宅を検知しました (iPhone からの通知)")
         threading.Thread(target=self._greet, name="phone-arrival-greeting", daemon=True).start()
-        return "greeted", "arrived"
+        return "greeted", "arrived", ip_status
 
     def _greet(self) -> None:
         try:
@@ -117,7 +130,9 @@ class Monitor:
 
 def run(cfg: Config, verbose: bool = False) -> int:
     setup_logging(cfg, verbose)
-    log.info("おかえりロボ起動 (phone_ip=%s)", cfg.phone_ip)
+    phone_ip, source = resolve_phone_ip(cfg)
+    log.info("おかえりロボ起動 (phone_ip=%s%s)", phone_ip,
+             "。iPhone からの通知で直した値を使います" if source == "learned" else "")
 
     # 帰宅の挨拶と朝ブリーフが、同時に鳴らないようにする (同じゲートを通す)
     gate = SpeechGate(cfg.speech_gap_sec, cfg.speech_lock_file)
@@ -127,16 +142,19 @@ def run(cfg: Config, verbose: bool = False) -> int:
         speaker.say()
         # v2: ここに照明・エアコンの赤外線操作を足す
 
+    detector = PingDetector(
+        phone_ip,
+        cfg.network_check_host,
+        attempts=cfg.ping_attempts,
+        timeout_sec=cfg.ping_timeout_sec,
+    )
+    ip_keeper = PhoneIpKeeper(detector, cfg.phone_ip, cfg.phone_ip_state_file) if cfg.arrive_token else None
     monitor = Monitor(
         cfg,
-        PingDetector(
-            cfg.phone_ip,
-            cfg.network_check_host,
-            attempts=cfg.ping_attempts,
-            timeout_sec=cfg.ping_timeout_sec,
-        ),
+        detector,
         Tracker(cfg.away_threshold_sec, cfg.arrive_confirm_count),
         on_arrive_home,
+        ip_keeper=ip_keeper,
     )
 
     receiver = _start_receiver(cfg, gate, monitor)

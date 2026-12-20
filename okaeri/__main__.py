@@ -26,19 +26,22 @@ from . import __version__
 from .app import run, setup_logging
 from .config import ConfigError, load_config
 from .detector import Observation, PingDetector
+from .phone_ip import resolve_phone_ip
 from .report import parse, parse_briefs, parse_transitions, read_log_lines, render, since
 from .speaker import Speaker
 
 
 def _probe(cfg) -> int:
+    phone_ip, source = resolve_phone_ip(cfg)
     det = PingDetector(
-        cfg.phone_ip,
+        phone_ip,
         cfg.network_check_host,
         attempts=cfg.ping_attempts,
         timeout_sec=cfg.ping_timeout_sec,
     )
     host = det.check_host()
-    print(f"iPhone の IP:           {cfg.phone_ip}")
+    note = "  (iPhone からの通知で直した値)" if source == "learned" else ""
+    print(f"iPhone の IP:           {phone_ip}{note}")
     print(f"ネットワーク確認の相手: {host or '(取得できません)'}")
     obs = det.observe()
     if obs is Observation.UNKNOWN:

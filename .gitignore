@@ -15,3 +15,5 @@ okaeri.log.*
 # 朝ブリーフ: 受け取った音声 (予定の要約) と再生済みの記録、発声のロックファイル
 brief/
 okaeri.speech.lock
+# iPhone からの通知で直した phone_ip (実際の IP が入るので、上げない)
+phone_ip.state
