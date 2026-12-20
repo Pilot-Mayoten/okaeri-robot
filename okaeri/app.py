@@ -14,6 +14,7 @@ from .config import Config
 from .detector import Observation, PingDetector
 from .phone_ip import PhoneIpKeeper, resolve_phone_ip
 from .speaker import Speaker, SpeechGate
+from .statefile import load_state, save_state
 from .tracker import Event, State, Tracker
 
 log = logging.getLogger("okaeri")
@@ -55,6 +56,12 @@ class Monitor:
         self.ip_keeper = ip_keeper
         self._last_obs: Observation | None = None
         self._settle_deadline: float | None = None
+        # 前回の在宅/不在を引き継ぐ。iPhone がスリープ中で応答しなくても、再起動のたびに「不在」と
+        # 決めつけて、あとから「帰宅」と喋ってしまうことがない。引き継いだら、起動直後の保留 (startup_settle_sec) は要らない
+        restored = load_state(cfg.home_state_file)
+        if restored is not None and self.tracker.state is None:
+            self.tracker.state = restored
+            log.info("前回の状態を引き継ぎました: %s", restored.value)
         # 監視スレッド (ping) と受け口のスレッド (iPhone からの通知) が、同じ tracker を触るので守る。
         # ロックを持ったまま、遅い処理 (ping・発声) はしない。
         self._lock = threading.Lock()
@@ -76,6 +83,8 @@ class Monitor:
 
         with self._lock:
             event = self.tracker.update(obs, now)
+            if event is not None:
+                self._persist()  # 状態が変わったときだけ書く
         if event is Event.INITIAL_HOME:
             log.info("初期状態: HOME (在宅)。喋りません")
         elif event is Event.INITIAL_AWAY:
@@ -115,11 +124,18 @@ class Monitor:
             if state is State.HOME:
                 return "ignored", "already_home", ip_status
             event = self.tracker.arrive_from_phone()
+            if event is not None:
+                self._persist()
         if event is not Event.ARRIVED:  # 上で AWAY を確かめたので、通常は来ない
             return "ignored", "not_away", ip_status
         log.info("帰宅を検知しました (iPhone からの通知)")
         threading.Thread(target=self._greet, name="phone-arrival-greeting", daemon=True).start()
         return "greeted", "arrived", ip_status
+
+    def _persist(self) -> None:
+        """いまの状態を保存する (ロックを持って呼ぶ。失敗しても例外にならない)。"""
+        if self.tracker.state is not None:
+            save_state(self.cfg.home_state_file, self.tracker.state)
 
     def _greet(self) -> None:
         try:

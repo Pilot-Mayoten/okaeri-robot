@@ -32,6 +32,8 @@ class Config:
     ping_timeout_sec: int = 2
     # iPhone からの通知で直した phone_ip の保存先 (空なら保存せず、再起動で config の値に戻る)
     phone_ip_state_file: str = ""  # 設定ファイル経由なら、下の load_config が初期値を補う
+    # 在宅/不在の状態の保存先 (再起動をまたいで引き継ぐ。空なら保存せず、起動のたびに観測で決め直す)
+    home_state_file: str = ""  # 同上
     # --- 音声 ---
     greeting_text: str = "おかえりなさい！"
     audio_file: str = "okaeri.mp3"
@@ -70,7 +72,7 @@ class Config:
 _POSITIVE_NUMBERS = (
     "poll_interval_sec", "away_threshold_sec", "log_max_bytes", "brief_max_bytes", "brief_max_play_sec",
 )
-_PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file", "phone_ip_state_file")
+_PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file", "phone_ip_state_file", "home_state_file")
 _SECRET_KEYS = ("brief_token", "arrive_token")
 
 
@@ -195,6 +197,7 @@ def load_config(path: Path | str | None = None) -> Config:
     # Config を直接作るテスト等では、ファイルを作らない。
     raw.setdefault("speech_lock_file", "okaeri.speech.lock")
     raw.setdefault("phone_ip_state_file", "phone_ip.state")
+    raw.setdefault("home_state_file", "okaeri.state")
     try:
         cfg = Config(**raw)
     except TypeError as e:

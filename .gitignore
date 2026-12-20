@@ -17,3 +17,5 @@ brief/
 okaeri.speech.lock
 # iPhone からの通知で直した phone_ip (実際の IP が入るので、上げない)
 phone_ip.state
+# 在宅/不在の状態 (再起動をまたいで引き継ぐ)
+okaeri.state
