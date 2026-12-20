@@ -63,6 +63,17 @@ class Config:
     # --- iPhone からの帰宅通知 (ping が iPhone を見失っても帰宅を拾う) ---
     # 空なら使わない。受け口は朝ブリーフと同じ (brief_port・tailscale serve)。
     arrive_token: str = field(default="", repr=False)
+    # --- 音楽の自動再生 (v1.4) ---
+    music_enabled: bool = False
+    # m3u プレイリストのパス。~ はホームに展開する。曲ファイル自体はリポジトリに入れない
+    music_playlist: str = ""
+    music_volume_percent: int = 80
+    music_fade_sec: float = 3.0
+    # 挨拶のあと、音楽を始めるまでの間隔 (秒)
+    music_start_delay_sec: float = 2.0
+    music_state_file: str = ""    # 設定ファイル経由なら、下の load_config が初期値を補う
+    music_control_file: str = ""  # 同上。CLI (`--music ...`) とのやり取り用
+    music_status_file: str = ""   # 同上
     # --- ログ ---
     log_file: str = "okaeri.log"
     log_max_bytes: int = 524288
@@ -72,7 +83,8 @@ class Config:
 _POSITIVE_NUMBERS = (
     "poll_interval_sec", "away_threshold_sec", "log_max_bytes", "brief_max_bytes", "brief_max_play_sec",
 )
-_PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file", "phone_ip_state_file", "home_state_file")
+_PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file", "phone_ip_state_file", "home_state_file",
+              "music_state_file", "music_control_file", "music_status_file")
 _SECRET_KEYS = ("brief_token", "arrive_token")
 
 
@@ -124,6 +136,7 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("greeting_text が空です")
     _validate_brief(cfg)
     _validate_arrive(cfg)
+    _validate_music(cfg)
 
 
 def _validate_brief(cfg: Config) -> None:
@@ -172,6 +185,17 @@ def _validate_arrive(cfg: Config) -> None:
         raise ConfigError("arrive_token は brief_token と別の値にしてください (Muse と iPhone で使い回さない)")
 
 
+def _validate_music(cfg: Config) -> None:
+    if not 0 <= cfg.music_volume_percent <= 100:
+        raise ConfigError("music_volume_percent は 0〜100 にしてください")
+    if cfg.music_fade_sec < 0:
+        raise ConfigError("music_fade_sec は 0 以上にしてください")
+    if cfg.music_start_delay_sec < 0:
+        raise ConfigError("music_start_delay_sec は 0 以上にしてください")
+    if cfg.music_enabled and not cfg.music_playlist.strip():
+        raise ConfigError("music_enabled = true には music_playlist (m3u のパス) が必要です")
+
+
 def load_config(path: Path | str | None = None) -> Config:
     path = Path(path) if path else DEFAULT_CONFIG_PATH
     try:
@@ -198,6 +222,9 @@ def load_config(path: Path | str | None = None) -> Config:
     raw.setdefault("speech_lock_file", "okaeri.speech.lock")
     raw.setdefault("phone_ip_state_file", "phone_ip.state")
     raw.setdefault("home_state_file", "okaeri.state")
+    raw.setdefault("music_state_file", "music.state.json")
+    raw.setdefault("music_control_file", "music.control.json")
+    raw.setdefault("music_status_file", "music.status.json")
     try:
         cfg = Config(**raw)
     except TypeError as e:

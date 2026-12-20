@@ -6,6 +6,8 @@
   python3 -m okaeri --report        iPhone が見えなかった時間を、ログから集計する
   python3 -m okaeri --report --hours 2   ... 直近2時間だけ集計する (朝ブリーフの結果も出る)
   python3 -m okaeri --gen-token     朝ブリーフの認証トークンを1つ作って表示する
+  python3 -m okaeri --music play|pause|stop|next|status
+                                    音楽を操作する (v1.4。常駐サービスへ指示を送る)
   python3 -m okaeri --send-test-brief okaeri.mp3
                                     朝ブリーフの受け口に、テスト音声を送る (Muse の代わり)
 """
@@ -109,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours", type=float, help="--report で、直近の何時間だけを集計するか (例: 2)")
     ap.add_argument("--gen-token", action="store_true", help="朝ブリーフの認証トークンを作って表示して終了")
     ap.add_argument("--send-test-brief", metavar="MP3", help="朝ブリーフの受け口にテスト音声 (mp3) を送って終了")
+    ap.add_argument("--music", choices=["play", "pause", "stop", "next", "status"],
+                    help="音楽を操作して終了 (v1.4。常駐サービスが実行する)")
     ap.add_argument("--brief-url", help="--send-test-brief の送り先 (省略時は、この Pi の受け口 http://127.0.0.1:ポート)")
     ap.add_argument("--brief-date", help="--send-test-brief の日付 YYYY-MM-DD (省略時は今日。"
                                          "テストでは、本物と区別できる日付を使う)")
@@ -146,6 +150,17 @@ def main(argv: list[str] | None = None) -> int:
                 briefs = since(briefs, start)
         print(render(events, now, cfg.away_threshold_sec, transitions=transitions,
                      window_hours=args.hours, briefs=briefs))
+        return 0
+
+    if args.music:  # 制御ファイルを書くだけなので、ping は要らない
+        from .music import send_command
+
+        try:
+            status = send_command(cfg, args.music)
+        except RuntimeError as e:
+            print(str(e), file=sys.stderr)
+            return 3
+        print(json.dumps(status, ensure_ascii=False, indent=2))
         return 0
 
     if args.send_test_brief:  # 送るだけなので、ping は要らない

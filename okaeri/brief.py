@@ -253,12 +253,14 @@ class BriefPlayer:
         run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         popen: Callable[..., subprocess.Popen] = subprocess.Popen,
         clock: Callable[[], float] = time.monotonic,
+        music=None,
     ):
         self.cfg = cfg
         self.gate = gate
         self._run = run
         self._popen = popen
         self._clock = clock
+        self.music = music  # 音楽再生中なら、ブリーフの間だけ止めて再開する (v1.4)
 
     def _set_volume(self, percent: int) -> None:
         cfg = self.cfg
@@ -285,12 +287,18 @@ class BriefPlayer:
             skip = precheck()
             if skip:
                 return skip
-            on_start()
-            try:
-                return self._play_locked(str(path))
-            finally:
-                # 帰宅の挨拶の音量に戻しておく (挨拶も、鳴らす前に自分で音量をそろえる)
-                self._set_volume(self.cfg.volume_percent)
+            if self.music is not None:
+                with self.music.suspended_for_speech():
+                    return self._play_and_restore(path, on_start)
+            return self._play_and_restore(path, on_start)
+
+    def _play_and_restore(self, path, on_start) -> tuple[str, str]:
+        on_start()
+        try:
+            return self._play_locked(str(path))
+        finally:
+            # 帰宅の挨拶の音量に戻しておく (挨拶も、鳴らす前に自分で音量をそろえる)
+            self._set_volume(self.cfg.volume_percent)
 
     def _play_locked(self, path: str) -> tuple[str, str]:
         cfg = self.cfg
@@ -457,8 +465,10 @@ class BriefService:
                      "detail": rec.get("detail", "")}
 
 
-def build_service(cfg: Config, gate: SpeechGate, get_state: Callable[[], str | None]) -> BriefService:
+def build_service(cfg: Config, gate: SpeechGate, get_state: Callable[[], str | None], music=None) -> BriefService:
     now = lambda: datetime.now().astimezone()  # noqa: E731
-    service = BriefService(cfg, BriefStore(cfg.brief_dir, now), BriefPlayer(cfg, gate), get_state, now=now)
+    service = BriefService(
+        cfg, BriefStore(cfg.brief_dir, now), BriefPlayer(cfg, gate, music=music), get_state, now=now
+    )
     service.start()
     return service

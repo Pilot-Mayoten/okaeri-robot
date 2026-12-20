@@ -48,12 +48,14 @@ class Monitor:
         tracker: Tracker,
         on_arrive_home: Callable[[], None],
         ip_keeper: PhoneIpKeeper | None = None,
+        on_went_away: Callable[[], None] | None = None,
     ):
         self.cfg = cfg
         self.detector = detector
         self.tracker = tracker
         self.on_arrive_home = on_arrive_home
         self.ip_keeper = ip_keeper
+        self.on_went_away = on_went_away
         self._last_obs: Observation | None = None
         self._settle_deadline: float | None = None
         # 前回の在宅/不在を引き継ぐ。iPhone がスリープ中で応答しなくても、再起動のたびに「不在」と
@@ -91,6 +93,11 @@ class Monitor:
             log.info("初期状態: AWAY (不在)。喋りません")
         elif event is Event.WENT_AWAY:
             log.info("不在と判定しました (次に iPhone が戻ったら帰宅として喋ります)")
+            if self.on_went_away is not None:
+                try:
+                    self.on_went_away()
+                except Exception:
+                    log.exception("不在時の処理で例外が出ました (監視は続けます)")
         elif event is Event.ARRIVED:
             log.info("帰宅を検知しました")
             try:
@@ -152,10 +159,21 @@ def run(cfg: Config, verbose: bool = False) -> int:
 
     # 帰宅の挨拶と朝ブリーフが、同時に鳴らないようにする (同じゲートを通す)
     gate = SpeechGate(cfg.speech_gap_sec, cfg.speech_lock_file)
-    speaker = Speaker(cfg, gate=gate)
+
+    music = None
+    if cfg.music_enabled:
+        from .music import MusicPlayer
+
+        music = MusicPlayer(cfg)
+        log.info("音楽の自動再生を有効にしました (プレイリスト: %s)", cfg.music_playlist)
+    speaker = Speaker(cfg, gate=gate, music=music)
 
     def on_arrive_home() -> None:
         speaker.say()
+        if music is not None:
+            if cfg.music_start_delay_sec > 0:
+                time.sleep(cfg.music_start_delay_sec)
+            music.start_auto()
         # v2: ここに照明・エアコンの赤外線操作を足す
 
     detector = PingDetector(
@@ -171,11 +189,28 @@ def run(cfg: Config, verbose: bool = False) -> int:
         Tracker(cfg.away_threshold_sec, cfg.arrive_confirm_count),
         on_arrive_home,
         ip_keeper=ip_keeper,
+        on_went_away=music.stop_auto if music is not None else None,
     )
-
-    receiver = _start_receiver(cfg, gate, monitor)
+    if music is not None and monitor.tracker.state is not None:
+        # 再起動時に在宅でも、音楽は勝手に始めない (次の帰宅から)
+        music.set_home(monitor.tracker.state is State.HOME)
 
     stop = threading.Event()
+    receiver = _start_receiver(cfg, gate, monitor, music=music)
+
+    if music is not None:
+        # CLI の指示は、監視周期 (ping + 待ち) を待たずにすぐ実行する
+        def _music_control_loop() -> None:
+            ticks = 0
+            while not stop.is_set():
+                music.poll_control()
+                ticks += 1
+                if ticks % 10 == 0:  # 約5秒ごとに再生位置を状態ファイルへ
+                    music.refresh_status()
+                stop.wait(0.5)
+
+        threading.Thread(target=_music_control_loop, name="music-control", daemon=True).start()
+
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
 
@@ -187,13 +222,15 @@ def run(cfg: Config, verbose: bool = False) -> int:
             log.exception("監視中に例外が出ました (次の周期で再試行します)")
         stop.wait(cfg.poll_interval_sec)
 
+    if music is not None:
+        music.shutdown()
     if receiver is not None:
         receiver.shutdown()
     log.info("停止します")
     return 0
 
 
-def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor):
+def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor, music=None):
     """受け口 (HTTP)。朝ブリーフ (v1.1) か、iPhone からの帰宅通知のどちらかを使うときだけ始める。
     失敗しても、帰宅の挨拶 (v1) は止めない。"""
     if not cfg.brief_enabled and not cfg.arrive_token:
@@ -209,7 +246,7 @@ def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor):
                 state = monitor.tracker.state  # 監視スレッドが更新する。1回読むだけなので、ロックは要らない
                 return state.value if state is not None else None
 
-            service = build_service(cfg, gate, home_state)
+            service = build_service(cfg, gate, home_state, music=music)
         return start_receiver(cfg, service, on_phone_arrived=monitor.phone_arrived if cfg.arrive_token else None)
     except Exception:
         log.exception("受け口を始められませんでした。帰宅の挨拶は続けます")

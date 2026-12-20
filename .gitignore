@@ -19,3 +19,7 @@ okaeri.speech.lock
 phone_ip.state
 # 在宅/不在の状態 (再起動をまたいで引き継ぐ)
 okaeri.state
+# 音楽の自動再生 (v1.4): 再生位置・制御・状態ファイル (曲ファイルは *.mp3 で除外済み)
+music.state.json
+music.control.json
+music.status.json

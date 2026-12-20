@@ -110,10 +110,12 @@ class Speaker:
         cfg: Config,
         run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         gate: SpeechGate | None = None,
+        music=None,
     ):
         self.cfg = cfg
         self._run = run
         self.gate = gate or SpeechGate(cfg.speech_gap_sec, cfg.speech_lock_file)
+        self.music = music  # 音楽再生中なら、挨拶の間だけ止めて再開する (v1.4)
 
     # --- 音量 ---
     def set_volume(self) -> None:
@@ -204,6 +206,9 @@ class Speaker:
     def say(self) -> bool:
         """挨拶を再生する。成功したら True。ほかの発声 (朝ブリーフ等) の最中なら、終わるまで待つ。"""
         with self.gate:
+            if self.music is not None:
+                with self.music.suspended_for_speech():
+                    return self._say()
             return self._say()
 
     def _say(self) -> bool:
