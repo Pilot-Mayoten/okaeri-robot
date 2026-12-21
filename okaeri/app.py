@@ -231,9 +231,9 @@ def run(cfg: Config, verbose: bool = False) -> int:
 
 
 def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor, music=None):
-    """受け口 (HTTP)。朝ブリーフ (v1.1) か、iPhone からの帰宅通知のどちらかを使うときだけ始める。
+    """受け口 (HTTP)。朝ブリーフ、iPhone からの帰宅通知、音楽管理のどれかを使うときだけ始める。
     失敗しても、帰宅の挨拶 (v1) は止めない。"""
-    if not cfg.brief_enabled and not cfg.arrive_token:
+    if not cfg.brief_enabled and not cfg.arrive_token and music is None:
         return None
     try:
         from .receiver import start_receiver
@@ -247,7 +247,11 @@ def _start_receiver(cfg: Config, gate: SpeechGate, monitor: Monitor, music=None)
                 return state.value if state is not None else None
 
             service = build_service(cfg, gate, home_state, music=music)
-        return start_receiver(cfg, service, on_phone_arrived=monitor.phone_arrived if cfg.arrive_token else None)
+        return start_receiver(
+            cfg, service,
+            on_phone_arrived=monitor.phone_arrived if cfg.arrive_token else None,
+            music=music,
+        )
     except Exception:
         log.exception("受け口を始められませんでした。帰宅の挨拶は続けます")
         return None

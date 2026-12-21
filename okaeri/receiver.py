@@ -8,6 +8,14 @@
   GET  /okaeri/v1/brief/<日付>   その日のブリーフの結果を聞く (要トークン)
   POST /okaeri/v1/arrived        iPhone が「家の Wi-Fi に入った」と知らせる (arrive_token)。本文は空でも、{"phone_ip": "..."} でもよい
   GET  /okaeri/v1/health         疎通確認 (トークン不要。中身は何も返さない)
+  GET  /okaeri/v1/music/status   音楽の状態 (v1.5)
+  GET  /okaeri/v1/music/library  アルバムと曲の一覧 (v1.5)
+  POST /okaeri/v1/music/command  音楽の操作 {"action": "play", "params": {...}} (v1.5)
+  POST /okaeri/v1/music/pair     スペース初回接続のペアリング {"code": "12345678"} (v1.5)
+
+音楽 API の認証は、Muse 用 brief_token、ペアリング済みトークン、または
+許可 Origin + tailscale serve が付ける Tailscale ユーザー情報のどれか。
+ブラウザからの POST には X-Okaeri-Music: 1 も必要 (CSRF 対策)。
 """
 
 from __future__ import annotations
@@ -31,7 +39,39 @@ BRIEF_PATH = "/okaeri/v1/brief"
 ARRIVED_PATH = "/okaeri/v1/arrived"
 HEALTH_PATH = "/okaeri/v1/health"
 ARRIVED_MAX_BODY = 1024  # 通知の本文は IP だけ。大きなものは受け付けない
+MUSIC_STATUS_PATH = "/okaeri/v1/music/status"
+MUSIC_LIBRARY_PATH = "/okaeri/v1/music/library"
+MUSIC_COMMAND_PATH = "/okaeri/v1/music/command"
+MUSIC_PAIR_PATH = "/okaeri/v1/music/pair"
+MUSIC_PATHS = {MUSIC_STATUS_PATH, MUSIC_LIBRARY_PATH, MUSIC_COMMAND_PATH, MUSIC_PAIR_PATH}
+MUSIC_MAX_BODY = 16384
 STATUS_RE = re.compile(r"^/okaeri/v1/brief/(\d{4}-\d{2}-\d{2})$")
+
+
+def origin_allowed(origin: str, allowed_origins: str) -> bool:
+    """Origin が許可リストにあるか。https://*.example.com はサブドメイン全体を許可する。"""
+    if not origin:
+        return False
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("https", "http", "hatch-spaces") or not parsed.hostname or parsed.path not in ("", "/"):
+        return False
+    origin_host = parsed.hostname.lower()
+    for pattern in (part.strip() for part in allowed_origins.split(",")):
+        if not pattern:
+            continue
+        expected = urlsplit(pattern)
+        if expected.scheme != parsed.scheme or not expected.hostname:
+            continue
+        expected_host = expected.hostname.lower()
+        if expected_host.startswith("*."):
+            suffix = expected_host[1:]  # .example.com
+            if origin_host.endswith(suffix) and origin_host != suffix[1:]:
+                return True
+        elif origin_host == expected_host:
+            # ポート指定があるパターンだけポートも比べる
+            if expected.port is None or expected.port == parsed.port:
+                return True
+    return False
 
 
 def extract_phone_ip(body: bytes) -> object:
@@ -64,6 +104,8 @@ def make_handler(
     *,
     arrive_token: str = "",
     on_phone_arrived: Callable[[object], tuple[str, str, str]] | None = None,
+    music=None,
+    music_allowed_origins: str = "",
 ) -> type[BaseHTTPRequestHandler]:
     token_bytes = token.encode("utf-8")
     arrive_token_bytes = arrive_token.encode("utf-8")
@@ -92,8 +134,17 @@ def make_handler(
             self.end_headers()
             self.wfile.write(data)
 
-        def _error(self, status: int, code: str, message: str) -> None:
-            self._send(status, {"status": code, "message": message})
+        def _error(self, status: int, code: str, message: str, headers: dict | None = None) -> None:
+            self._send(status, {"status": code, "message": message}, headers=headers)
+
+        def _send_empty(self, status: int, headers: dict | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
 
         def _authorized(self, expected: bytes | None = None) -> bool:
             expected = token_bytes if expected is None else expected
@@ -107,12 +158,81 @@ def make_handler(
                 log.warning("受け口: 認証に失敗しました (%s %s)", self.command, urlsplit(self.path).path)
             return ok
 
+        def _bearer_value(self) -> str:
+            scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+            return value.strip() if scheme.lower() == "bearer" else ""
+
+        def _cors_headers(self) -> dict:
+            origin = self.headers.get("Origin", "")
+            if not origin_allowed(origin, music_allowed_origins):
+                return {}
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Okaeri-Music",
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin",
+            }
+
+        def _music_authorized(self, *, post: bool = False) -> bool:
+            if music is None:
+                return False
+            bearer = self._bearer_value()
+            # Muse のカスタムコネクタ (brief_token) はブラウザではないので Origin 不要
+            if bearer and token_bytes and hmac.compare_digest(bearer.encode("utf-8"), token_bytes):
+                return True
+            origin = self.headers.get("Origin", "")
+            identity_present = bool(
+                self.headers.get("Tailscale-User-Login", "").strip()
+                or self.headers.get("Tailscale-User-Name", "").strip()
+            )
+            ok = False
+            if origin_allowed(origin, music_allowed_origins):
+                if not post or self.headers.get("X-Okaeri-Music", "") == "1":
+                    if bearer and music.verify_token(bearer):
+                        ok = True
+                    else:
+                        # tailscale serve 経由の本人端末。ヘッダは serve が付け直す前提で、
+                        # 受け口自体は 127.0.0.1 だけなので LAN から偽装して届く経路はない
+                        ok = identity_present
+            if not ok:
+                # 値は出さず、接続できない原因の切り分けに必要な有無だけ残す
+                log.warning(
+                    "音楽 API: 認証に失敗しました (%s %s origin=%r identity=%s bearer=%s custom_header=%s)",
+                    self.command, urlsplit(self.path).path, origin,
+                    identity_present, bool(bearer),
+                    self.headers.get("X-Okaeri-Music", "") == "1",
+                )
+            return ok
+
+        def _music_error(self, status: int, code: str, message: str) -> None:
+            self._error(status, code, message, headers=self._cors_headers())
+
         # --- ルーティング ---
+        def do_OPTIONS(self) -> None:
+            path = urlsplit(self.path).path
+            headers = self._cors_headers()
+            if path in MUSIC_PATHS:
+                log.info(
+                    "音楽 API: CORS preflight (%s origin=%r allowed=%s)",
+                    path, self.headers.get("Origin", ""), bool(headers),
+                )
+            if path in MUSIC_PATHS and headers:
+                return self._send_empty(204, headers=headers)
+            return self._error(404, "not_found", "このパスはありません")
+
         def do_GET(self) -> None:
             try:
                 path = urlsplit(self.path).path
                 if path == HEALTH_PATH:
                     return self._send(200, {"ok": True})
+                if path in (MUSIC_STATUS_PATH, MUSIC_LIBRARY_PATH):
+                    if music is None:
+                        return self._music_error(503, "music_disabled", "音楽管理は有効になっていません")
+                    if not self._music_authorized():
+                        return self._music_error(401, "unauthorized", "音楽 API の認証に失敗しました")
+                    body = music.status() if path == MUSIC_STATUS_PATH else music.library()
+                    return self._send(200, body, headers=self._cors_headers())
                 m = STATUS_RE.match(path) if service is not None else None
                 if not m:
                     return self._error(404, "not_found", "このパスはありません")
@@ -135,6 +255,8 @@ def make_handler(
 
         def _post(self) -> None:
             path = urlsplit(self.path).path
+            if path in (MUSIC_COMMAND_PATH, MUSIC_PAIR_PATH):
+                return self._music_post(path)
             if path == ARRIVED_PATH and on_phone_arrived is not None:
                 return self._arrived()
             if path != BRIEF_PATH or service is None:
@@ -163,6 +285,50 @@ def make_handler(
                 return self._error(415, "not_mp3", "mp3 の音声ではありません")
             self._send(*service.submit(meta, body))
 
+        def _music_post(self, path: str) -> None:
+            if music is None:
+                return self._music_error(503, "music_disabled", "音楽管理は有効になっていません")
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                return self._music_error(411, "length_required", "Content-Length が必要です")
+            raw_len = self.headers.get("Content-Length", "")
+            if not raw_len.isdigit():
+                return self._music_error(411, "length_required", "Content-Length が必要です")
+            length = int(raw_len)
+            if length > MUSIC_MAX_BODY:
+                return self._music_error(413, "too_large", "音楽 API の本文が大きすぎます")
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return self._music_error(400, "bad_body", "本文を最後まで受け取れませんでした")
+            try:
+                data = json.loads(body.decode("utf-8")) if body else {}
+            except (UnicodeDecodeError, ValueError):
+                return self._music_error(400, "bad_json", "JSON として読めませんでした")
+            if not isinstance(data, dict):
+                return self._music_error(400, "bad_json", "JSON オブジェクトで送ってください")
+            if path == MUSIC_PAIR_PATH:
+                # ペアリングコード自体が秘密なので、Tailscale ユーザー情報は必須にしない。
+                # ただし許可 Origin とカスタムヘッダは必須 (CSRF 対策)。
+                origin = self.headers.get("Origin", "")
+                if not origin_allowed(origin, music_allowed_origins) or self.headers.get("X-Okaeri-Music", "") != "1":
+                    return self._music_error(401, "unauthorized", "ペアリングの認証に失敗しました")
+                token_value = music.pair(data.get("code"))
+                if not token_value:
+                    return self._music_error(401, "pairing_failed", "ペアリングコードが違うか、期限切れです")
+                return self._send(200, {"ok": True, "token": token_value}, headers=self._cors_headers())
+            if not self._music_authorized(post=True):
+                return self._music_error(401, "unauthorized", "音楽 API の認証に失敗しました")
+            action = data.get("action")
+            if not isinstance(action, str):
+                return self._music_error(400, "bad_action", "action が必要です")
+            params = data.get("params")
+            if params is None:
+                params = {k: v for k, v in data.items() if k != "action"}
+            try:
+                status = music.command(action, params)
+            except ValueError as e:
+                return self._music_error(400, "bad_command", str(e))
+            return self._send(200, status, headers=self._cors_headers())
+
         def _arrived(self) -> None:
             if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 return self._error(411, "length_required", "Content-Length が必要です (chunked は使えません)")
@@ -184,6 +350,7 @@ def start_receiver(
     cfg: Config,
     service: BriefService | None,
     on_phone_arrived: Callable[[object], tuple[str, str, str]] | None = None,
+    music=None,
 ) -> BriefServer | None:
     """受け口を別スレッドで始める。始められなくても、帰宅の挨拶 (v1) は続けるので None を返すだけ。"""
     try:
@@ -193,6 +360,8 @@ def start_receiver(
             cfg.brief_max_bytes,
             arrive_token=cfg.arrive_token,
             on_phone_arrived=on_phone_arrived,
+            music=music,
+            music_allowed_origins=cfg.music_allowed_origins,
         )
         server = BriefServer((LISTEN_HOST, cfg.brief_port), handler)
     except OSError as e:

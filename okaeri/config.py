@@ -63,17 +63,26 @@ class Config:
     # --- iPhone からの帰宅通知 (ping が iPhone を見失っても帰宅を拾う) ---
     # 空なら使わない。受け口は朝ブリーフと同じ (brief_port・tailscale serve)。
     arrive_token: str = field(default="", repr=False)
-    # --- 音楽の自動再生 (v1.4) ---
+    # --- 音楽の自動再生 (v1.4) / 音楽管理 API (v1.5) ---
     music_enabled: bool = False
     # m3u プレイリストのパス。~ はホームに展開する。曲ファイル自体はリポジトリに入れない
+    # 初期の既定アルバムとして扱い、スペースで変えた既定は状態ファイルに残る
     music_playlist: str = ""
+    # アルバム置き場。各サブフォルダの playlist.m3u が1アルバムになる
+    music_library_dir: str = "~/music"
+    # 帰宅時の自動再生。スペースで切り替えた値は状態ファイルに残る
+    music_autoplay_enabled: bool = True
     music_volume_percent: int = 80
     music_fade_sec: float = 3.0
     # 挨拶のあと、音楽を始めるまでの間隔 (秒)
     music_start_delay_sec: float = 2.0
+    # ブラウザ (Muse スペース) から音楽 API を呼べる Origin。カンマ区切り。
+    # https://*.example.com の形でサブドメイン全体も書ける
+    music_allowed_origins: str = "https://muse.ai,https://*.muse.ai"
     music_state_file: str = ""    # 設定ファイル経由なら、下の load_config が初期値を補う
     music_control_file: str = ""  # 同上。CLI (`--music ...`) とのやり取り用
     music_status_file: str = ""   # 同上
+    music_auth_file: str = ""     # 同上。スペース用ペアリングトークンのハッシュ保存先
     # --- ログ ---
     log_file: str = "okaeri.log"
     log_max_bytes: int = 524288
@@ -84,7 +93,8 @@ _POSITIVE_NUMBERS = (
     "poll_interval_sec", "away_threshold_sec", "log_max_bytes", "brief_max_bytes", "brief_max_play_sec",
 )
 _PATH_KEYS = ("audio_file", "log_file", "brief_dir", "speech_lock_file", "phone_ip_state_file", "home_state_file",
-              "music_state_file", "music_control_file", "music_status_file")
+              "music_library_dir", "music_state_file", "music_control_file", "music_status_file",
+              "music_auth_file")
 _SECRET_KEYS = ("brief_token", "arrive_token")
 
 
@@ -194,6 +204,18 @@ def _validate_music(cfg: Config) -> None:
         raise ConfigError("music_start_delay_sec は 0 以上にしてください")
     if cfg.music_enabled and not cfg.music_playlist.strip():
         raise ConfigError("music_enabled = true には music_playlist (m3u のパス) が必要です")
+    if cfg.music_enabled and not cfg.music_library_dir.strip():
+        raise ConfigError("music_enabled = true には music_library_dir が必要です")
+    for origin in (part.strip() for part in cfg.music_allowed_origins.split(",")):
+        if not origin:
+            continue
+        if not (origin.startswith("https://") or origin.startswith("hatch-spaces://")
+                or origin.startswith("http://localhost")
+                or origin.startswith("http://127.0.0.1")) or "/" in origin.split("://", 1)[1]:
+            raise ConfigError(
+                "music_allowed_origins は https://example.com の形で書いてください "
+                f"(今の値: {origin!r})"
+            )
 
 
 def load_config(path: Path | str | None = None) -> Config:
@@ -225,6 +247,7 @@ def load_config(path: Path | str | None = None) -> Config:
     raw.setdefault("music_state_file", "music.state.json")
     raw.setdefault("music_control_file", "music.control.json")
     raw.setdefault("music_status_file", "music.status.json")
+    raw.setdefault("music_auth_file", "music.auth.json")
     try:
         cfg = Config(**raw)
     except TypeError as e:
@@ -236,7 +259,7 @@ def load_config(path: Path | str | None = None) -> Config:
     resolved = {}
     for key in _PATH_KEYS:
         value = getattr(cfg, key)
-        if value and not Path(value).is_absolute():
+        if value and not value.startswith("~") and not Path(value).is_absolute():
             resolved[key] = str(base / value)
     cfg = replace(cfg, **resolved)
 

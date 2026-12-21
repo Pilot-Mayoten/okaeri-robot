@@ -138,7 +138,7 @@ brief_require_ntp_sync = true
 # iPhone のショートカットにも同じ値を書く (そのショートカットは、人に共有しない)。
 arrive_token = ""
 
-# ===== 音楽の自動再生 (v1.4) =====
+# ===== 音楽の自動再生 (v1.4) / 音楽管理 (v1.5) =====
 # 帰宅して挨拶を喋ったあと、プレイリストの音楽を自動で流す。不在判定で止まる。
 # 朝ブリーフ・挨拶の間は一時停止して、終わったら自動再開する (発声が最優先)。
 # 曲ファイルは Pi の中だけに置き、リポジトリには入れない。
@@ -146,8 +146,17 @@ arrive_token = ""
 # 有効にするか。false の間は、従来どおり挨拶と朝ブリーフだけ。
 music_enabled = false
 
-# m3u プレイリストのパス (~ はホーム)。相対パスはプレイリスト基準で曲を探す。
-music_playlist = "~/music/playlist.m3u"
+# 初期の既定アルバムの m3u プレイリスト (~ はホーム)。
+# スペースで既定アルバムを変えた場合は、その値が状態ファイルに残る。
+music_playlist = "~/music/bill-evans-portrait-in-jazz/playlist.m3u"
+
+# アルバム置き場。各サブフォルダの playlist.m3u が1アルバムになる。
+# 表示名を付けたい場合は、各アルバムフォルダに album.json
+# ({"title": "アルバム名", "artist": "アーティスト名"}) を置く。
+music_library_dir = "~/music"
+
+# 帰宅時に自動で流すか。スペースで切り替えた値は状態ファイルに残る。
+music_autoplay_enabled = true
 
 # 音楽の音量 (0〜100)。挨拶・朝ブリーフの音量とは別設定。
 music_volume_percent = 80
@@ -155,6 +164,10 @@ music_volume_percent = 80
 # 開始・停止のフェード秒数と、挨拶のあと音楽を始めるまでの間隔 (秒)。
 music_fade_sec = 3.0
 music_start_delay_sec = 2.0
+
+# Muse スペースから音楽 API を呼べる Origin (カンマ区切り)。
+# 通常はこのままでよい。https://*.example.com の形も書ける。
+music_allowed_origins = "https://muse.ai,https://*.muse.ai"
 
 # ===== ログ =====
 
