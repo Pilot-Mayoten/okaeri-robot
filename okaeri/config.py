@@ -34,6 +34,13 @@ class Config:
     phone_ip_state_file: str = ""  # 設定ファイル経由なら、下の load_config が初期値を補う
     # 在宅/不在の状態の保存先 (再起動をまたいで引き継ぐ。空なら保存せず、起動のたびに観測で決め直す)
     home_state_file: str = ""  # 同上
+    # IP が変わっても MAC で探し直す (v1.6)。ping がこの秒数届かなくなったら探し始め、
+    # 見つかるまで rediscovery_interval_sec ごとに繰り返す。AWAY の間は、サブネット走査だけ
+    # rediscovery_away_sweep_interval_sec ごとに間引く (mDNS の問い合わせは毎回)
+    rediscovery_enabled: bool = True
+    rediscovery_after_sec: float = 120.0
+    rediscovery_interval_sec: float = 180.0
+    rediscovery_away_sweep_interval_sec: float = 900.0
     # --- 音声 ---
     greeting_text: str = "おかえりなさい！"
     audio_file: str = "okaeri.mp3"
@@ -72,6 +79,8 @@ class Config:
     music_library_dir: str = "~/music"
     # 帰宅時の自動再生。スペースで切り替えた値は状態ファイルに残る
     music_autoplay_enabled: bool = True
+    # 左右チャンネルを混ぜてモノラル再生するか。スペースで切り替えた値は状態ファイルに残る
+    music_mono_enabled: bool = False
     music_volume_percent: int = 80
     music_fade_sec: float = 3.0
     # 挨拶のあと、音楽を始めるまでの間隔 (秒)
@@ -138,6 +147,11 @@ def _validate(cfg: Config) -> None:
             raise ConfigError(f"{name} は 1 以上にしてください")
     if cfg.startup_settle_sec < 0:
         raise ConfigError("startup_settle_sec は 0 以上にしてください")
+    if cfg.rediscovery_after_sec < 0:
+        raise ConfigError("rediscovery_after_sec は 0 以上にしてください")
+    for name in ("rediscovery_interval_sec", "rediscovery_away_sweep_interval_sec"):
+        if getattr(cfg, name) <= 0:
+            raise ConfigError(f"{name} は 0 より大きい値にしてください")
     if cfg.log_backup_count < 0:
         raise ConfigError("log_backup_count は 0 以上にしてください")
     if not 0 <= cfg.volume_percent <= 100:

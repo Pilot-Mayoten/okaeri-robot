@@ -6,7 +6,7 @@
   python3 -m okaeri --report        iPhone が見えなかった時間を、ログから集計する
   python3 -m okaeri --report --hours 2   ... 直近2時間だけ集計する (朝ブリーフの結果も出る)
   python3 -m okaeri --gen-token     朝ブリーフの認証トークンを1つ作って表示する
-  python3 -m okaeri --music play|pause|stop|next|previous|status
+  python3 -m okaeri --music play|pause|stop|next|previous|mono|stereo|status
                                     音楽を操作する (v1.4。常駐サービスへ指示を送る)
   python3 -m okaeri --music-pair-code
                                     音楽管理スペース初回接続用の8桁コードを作る (10分有効)
@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours", type=float, help="--report で、直近の何時間だけを集計するか (例: 2)")
     ap.add_argument("--gen-token", action="store_true", help="朝ブリーフの認証トークンを作って表示して終了")
     ap.add_argument("--send-test-brief", metavar="MP3", help="朝ブリーフの受け口にテスト音声 (mp3) を送って終了")
-    ap.add_argument("--music", choices=["play", "pause", "stop", "next", "previous", "status"],
+    ap.add_argument("--music", choices=["play", "pause", "stop", "next", "previous", "mono", "stereo", "status"],
                     help="音楽を操作して終了 (v1.4。常駐サービスが実行する)")
     ap.add_argument("--music-pair-code", action="store_true",
                     help="音楽管理スペース初回接続用の8桁コードを作って表示して終了 (10分有効)")

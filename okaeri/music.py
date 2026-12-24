@@ -140,6 +140,7 @@ class MusicPlayer:
         self._default_playlist = cfg.music_playlist
         self._volume_percent = cfg.music_volume_percent
         self._autoplay_enabled = cfg.music_autoplay_enabled
+        self._mono_enabled = cfg.music_mono_enabled
         self._positions: dict[str, dict[str, float | int]] = {}
         self._index = 0
         self._position = 0.0  # 現在の曲の再生位置 (秒)。再生中は開始時刻から足す
@@ -181,6 +182,8 @@ class MusicPlayer:
             pass
         if isinstance(data.get("autoplay_enabled"), bool):
             self._autoplay_enabled = data["autoplay_enabled"]
+        if isinstance(data.get("mono_enabled"), bool):
+            self._mono_enabled = data["mono_enabled"]
         # config.toml の music_playlist を手で変えたら、そちらを新しい既定として優先する
         if data.get("config_playlist", self.cfg.music_playlist) != self.cfg.music_playlist:
             return
@@ -234,6 +237,7 @@ class MusicPlayer:
                 "manual_stop": self._manual_stop,
                 "volume_percent": self._volume_percent,
                 "autoplay_enabled": self._autoplay_enabled,
+                "mono_enabled": self._mono_enabled,
                 "positions": self._positions,
             }
             try:
@@ -394,6 +398,7 @@ class MusicPlayer:
             "home": self._home,
             "volume_percent": self._volume_percent,
             "autoplay_enabled": self._autoplay_enabled,
+            "mono_enabled": self._mono_enabled,
             "updated_at": time.time(),
         }
 
@@ -448,6 +453,8 @@ class MusicPlayer:
         self._generation += 1
         generation = self._generation
         cmd = ["mpg123", "-q"]
+        if self._mono_enabled:
+            cmd.append("-m")  # 左右チャンネルを混ぜる (モノラル)
         if self.cfg.audio_device:
             cmd += ["-a", self.cfg.audio_device]
         skip_frames = int(self._position * FRAMES_PER_SEC)
@@ -632,6 +639,24 @@ class MusicPlayer:
             log.info("帰宅時の音楽自動再生: %s", "オン" if enabled else "オフ")
             return True
 
+    def set_mono_enabled(self, enabled: bool) -> bool:
+        with self._lock:
+            if not isinstance(enabled, bool):
+                raise ValueError("mono_enabled は true か false にしてください")
+            if enabled == self._mono_enabled:
+                self._save_state_locked()
+                return True
+            self._mono_enabled = enabled
+            was_playing = self._proc is not None
+            ok = True
+            if was_playing:
+                # mpg123 の -m は起動時だけ効くので、位置を保って起動し直す
+                self._stop_proc_locked()
+                ok = self._start_locked(fade_in=False)
+            self._save_state_locked()
+            log.info("音楽のモノラル再生: %s", "オン" if enabled else "オフ")
+            return ok
+
     def command(self, action: str, params: dict | None = None) -> dict:
         """音楽管理 API 用。操作後の状態を返す。入力が不正なら ValueError。"""
         params = params or {}
@@ -666,6 +691,8 @@ class MusicPlayer:
                 ok = self.set_volume(params.get("volume_percent"))
             elif action == "set_autoplay":
                 ok = self.set_autoplay_enabled(params.get("autoplay_enabled"))
+            elif action == "set_mono":
+                ok = self.set_mono_enabled(params.get("mono_enabled"))
             else:
                 raise ValueError("知らない音楽の操作です")
             status = self.status_locked()
@@ -854,6 +881,8 @@ class MusicPlayer:
             "stop": self.stop,
             "next": self.next,
             "previous": self.previous,
+            "mono": lambda: self.set_mono_enabled(True),
+            "stereo": lambda: self.set_mono_enabled(False),
         }
         action = actions.get(command)
         if action is None:

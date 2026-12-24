@@ -585,6 +585,13 @@ IP の更新は、帰宅の判断とは別です。**在宅中の通知でも、
 - 直した値は `phone_ip.state` に残り、再起動しても使われます (`.gitignore` 済み。保存先は `phone_ip_state_file` で変えられます。空にすると保存しません)
 - **`config.toml` の `phone_ip` を手で書き換えたら、そちらが勝ちます。** 自動で直した値は、書き換える前の `phone_ip` を前提にしているので、食い違ったときは捨てます
 
+**IP が変わっても MAC で探し直します (v1.6)。** 通知の IP が使えなかったとき (ショートカットが
+Tailscale 側のアドレスを返した場合など) や、在宅中に IP だけ変わったときでも大丈夫なように、
+ping が通っている間に iPhone の MAC アドレスを学習しておき、ping が届かなくなったら
+その MAC を持つ端末を LAN の中で探して、ping の相手を直します。追加の設定は要りません
+(iPhone の「プライベートWi-Fiアドレス」がオフか固定であることが前提です)。
+止めたいときは `rediscovery_enabled = false` にします。詳しくは [SPEC.md](SPEC.md) の17章。
+
 ### 設置手順
 
 前提: 朝ブリーフの手順 1〜5 (Tailscale に参加・HTTPS 証明書・`tailscale serve`) が済んでいること。朝ブリーフを使わない (`brief_enabled = false` のまま) でも、この機能は使えます。
@@ -699,7 +706,9 @@ IP が正しく送れているかは、ショートカットを手で実行し�
 `music_playlist` は初期の既定アルバムです。
 
 Muse の音楽管理スペースからは、再生・一時停止・停止・前後の曲、曲の直接選択、
-アルバム切替、帰宅時の既定アルバム、音量、帰宅時自動再生のオン・オフを操作できます。
+アルバム切替、帰宅時の既定アルバム、音量、帰宅時自動再生のオン・オフ、
+モノラル再生（左右チャンネルを混ぜる）のオン・オフを操作できます。
+モノラル設定は状態ファイルに残り、再生中でも位置を保ってすぐ切り替わります。
 スペースは Tailscale 経由で Pi の音楽 API (`/okaeri/v1/music/...`) を呼びます。
 初回に認証できない場合は、Pi で次を実行して出た8桁コードをスペースへ入力します。
 
@@ -715,6 +724,8 @@ python3 -m okaeri --music pause   # 一時停止 (位置を保存)
 python3 -m okaeri --music stop    # 停止。次の帰宅まで自動再生しない
 python3 -m okaeri --music next    # 次の曲
 python3 -m okaeri --music previous # 前の曲 (3秒以上進んでいたら曲の頭へ)
+python3 -m okaeri --music mono    # モノラル再生オン
+python3 -m okaeri --music stereo  # モノラル再生オフ (ステレオ)
 python3 -m okaeri --music status  # 状態 (曲名・位置・再生中か)
 ```
 

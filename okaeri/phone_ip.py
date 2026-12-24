@@ -107,9 +107,19 @@ class PhoneIpKeeper:
         self.detector = detector
         self.config_phone_ip = config_phone_ip
         self.state_file = state_file
+        # 学習済み MAC (IP が変わったときの探し直し用。rediscovery.py)。保存にも含める
+        self.phone_mac: str | None = None
         self._interfaces = interfaces_fn
         self._gateway = gateway_fn
         self._lock = threading.Lock()
+
+    def learn_mac(self, mac: str | None) -> None:
+        """学習した MAC を覚えて保存する (再起動しても探し直せるように)。"""
+        if not mac or mac == self.phone_mac:
+            return
+        with self._lock:
+            self.phone_mac = mac
+            self._save(self.detector.phone_ip)
 
     def offer(self, raw: object) -> str:
         """結果: none (届いていない) / unchanged / updated / rejected。"""
@@ -136,6 +146,8 @@ class PhoneIpKeeper:
             "config_phone_ip": self.config_phone_ip,
             "updated_at": datetime.now().isoformat(timespec="seconds"),
         }
+        if self.phone_mac:
+            data["phone_mac"] = self.phone_mac
         path = Path(self.state_file)
         try:
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
@@ -146,19 +158,38 @@ class PhoneIpKeeper:
             log.warning("更新した phone_ip を保存できませんでした (再起動すると config の値に戻ります): %s", e)
 
 
-def resolve_phone_ip(cfg) -> tuple[str, str]:
-    """起動時に使う phone_ip。(IP, 由来) を返す。由来は "config" か "learned"。"""
+def _load_state(cfg) -> dict | None:
+    """学習済み状態 (phone_ip.state)。config の phone_ip が書き換えられていたら捨てる。"""
     path = cfg.phone_ip_state_file
     if not path:
-        return cfg.phone_ip, "config"
+        return None
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return cfg.phone_ip, "config"
+        return None
     if not isinstance(data, dict):
-        return cfg.phone_ip, "config"
+        return None
     # config.toml の phone_ip を書き換えたなら、それが勝つ (学習した値は、古い config を前提にしている)
     if data.get("config_phone_ip") != cfg.phone_ip:
+        return None
+    return data
+
+
+def load_phone_mac(cfg) -> str | None:
+    """保存済みの学習 MAC。無ければ None (ping が通ったときに学習し直す)。"""
+    data = _load_state(cfg)
+    if data is None:
+        return None
+    mac = data.get("phone_mac")
+    if isinstance(mac, str) and re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+        return mac
+    return None
+
+
+def resolve_phone_ip(cfg) -> tuple[str, str]:
+    """起動時に使う phone_ip。(IP, 由来) を返す。由来は "config" か "learned"。"""
+    data = _load_state(cfg)
+    if data is None:
         return cfg.phone_ip, "config"
     learned = data.get("phone_ip")
     if not isinstance(learned, str):  # 数値 (5 → 0.0.0.5) などを、アドレスとして受け入れない

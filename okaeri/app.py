@@ -12,7 +12,7 @@ from typing import Callable
 
 from .config import Config
 from .detector import Observation, PingDetector
-from .phone_ip import PhoneIpKeeper, resolve_phone_ip
+from .phone_ip import PhoneIpKeeper, load_phone_mac, resolve_phone_ip
 from .speaker import Speaker, SpeechGate
 from .statefile import load_state, save_state
 from .tracker import Event, State, Tracker
@@ -49,6 +49,7 @@ class Monitor:
         on_arrive_home: Callable[[], None],
         ip_keeper: PhoneIpKeeper | None = None,
         on_went_away: Callable[[], None] | None = None,
+        rediscoverer=None,
     ):
         self.cfg = cfg
         self.detector = detector
@@ -56,8 +57,15 @@ class Monitor:
         self.on_arrive_home = on_arrive_home
         self.ip_keeper = ip_keeper
         self.on_went_away = on_went_away
+        self.rediscoverer = rediscoverer
         self._last_obs: Observation | None = None
         self._settle_deadline: float | None = None
+        # IP 探し直し (v1.6) の計測。_absent_obs_since: ABSENT が続いている開始時刻
+        self._absent_obs_since: float | None = None
+        self._last_scan_at: float | None = None
+        self._last_sweep_at: float | None = None
+        self._scan_requested = False
+        self._mac_learned_for_ip: str | None = None
         # 前回の在宅/不在を引き継ぐ。iPhone がスリープ中で応答しなくても、再起動のたびに「不在」と
         # 決めつけて、あとから「帰宅」と喋ってしまうことがない。引き継いだら、起動直後の保留 (startup_settle_sec) は要らない
         restored = load_state(cfg.home_state_file)
@@ -70,6 +78,7 @@ class Monitor:
 
     def step(self, now: float) -> Event | None:
         obs = self.detector.observe()
+        obs = self._rediscover_if_needed(obs, now)
         if obs is not self._last_obs:
             log.info("観測: %s", obs.value)
             self._last_obs = obs
@@ -106,6 +115,66 @@ class Monitor:
                 log.exception("帰宅時の処理で例外が出ました (監視は続けます)")
         return event
 
+    def _rediscover_if_needed(self, obs: Observation, now: float) -> Observation:
+        """IP が変わって ping が届かなくなっていたら、MAC で探し直す (v1.6)。
+
+        見つかって ping が通れば、その観測を PRESENT として扱う。
+        探し直し自体の失敗で監視を止めない (例外はここで止める)。
+        """
+        if self.rediscoverer is None:
+            return obs
+        try:
+            if obs is Observation.PRESENT:
+                self._absent_obs_since = None
+                self._scan_requested = False
+                # ping が通っている今のうちに MAC を学習しておく (IP が変わる前に)
+                ip = getattr(self.detector, "phone_ip", None)
+                if ip and ip != self._mac_learned_for_ip:
+                    mac = self.rediscoverer.learn_mac(ip)
+                    if mac:
+                        self._mac_learned_for_ip = ip
+                        if self.ip_keeper is not None:
+                            self.ip_keeper.learn_mac(mac)
+                return obs
+            if obs is not Observation.ABSENT:
+                return obs
+            if self._absent_obs_since is None:
+                self._absent_obs_since = now
+            absent_for = now - self._absent_obs_since
+            requested = self._scan_requested
+            if not requested and absent_for < self.cfg.rediscovery_after_sec:
+                return obs
+            # 帰宅通知で IP が直らなかった直後はすぐ探す。それ以外は間隔をあける
+            min_gap = 30.0 if requested else self.cfg.rediscovery_interval_sec
+            if self._last_scan_at is not None and now - self._last_scan_at < min_gap:
+                return obs
+            # サブネット走査は、在宅のはずのとき・通知直後だけ毎回。
+            # AWAY の間は間引く (外出中に共用 Wi-Fi へ走査を繰り返さない)
+            sweep = (
+                requested
+                or self.tracker.state is not State.AWAY
+                or self._last_sweep_at is None
+                or now - self._last_sweep_at >= self.cfg.rediscovery_away_sweep_interval_sec
+            )
+            self._last_scan_at = now
+            self._scan_requested = False
+            if sweep:
+                self._last_sweep_at = now
+            found = self.rediscoverer.find(sweep=sweep)
+            if not found:
+                return obs
+            if found != getattr(self.detector, "phone_ip", None):
+                log.info("iPhone を新しい IP で見つけました (MAC で探し直し)")
+                if self.ip_keeper is not None:
+                    self.ip_keeper.offer(found)
+                else:
+                    self.detector.phone_ip = found
+            self._absent_obs_since = None
+            return Observation.PRESENT
+        except Exception:
+            log.exception("IP の探し直しで例外が出ました (監視は続けます)")
+            return obs
+
     def phone_arrived(self, phone_ip: object = None) -> tuple[str, str, str]:
         """iPhone 自身からの「家の Wi-Fi に入った」通知。(結果, 理由, phone_ip の扱い) を返す。
 
@@ -124,6 +193,10 @@ class Monitor:
             except Exception:
                 log.exception("phone_ip の更新で例外が出ました (帰宅の判断は続けます)")
                 ip_status = "error"
+        if ip_status in ("rejected", "none", "error"):
+            # 通知の IP で直らなかった (例: Tailscale 側のアドレスが届いた)。
+            # iPhone は今まさに Wi-Fi に入ったところなので、MAC で探し直せば見つかるはず
+            self._scan_requested = True
         with self._lock:
             state = self.tracker.state
             if state is None:
@@ -182,7 +255,18 @@ def run(cfg: Config, verbose: bool = False) -> int:
         attempts=cfg.ping_attempts,
         timeout_sec=cfg.ping_timeout_sec,
     )
-    ip_keeper = PhoneIpKeeper(detector, cfg.phone_ip, cfg.phone_ip_state_file) if cfg.arrive_token else None
+    # keeper は帰宅通知が無くても作る (MAC 学習と探し直しの保存に使う)
+    ip_keeper = PhoneIpKeeper(detector, cfg.phone_ip, cfg.phone_ip_state_file)
+    ip_keeper.phone_mac = load_phone_mac(cfg)
+    rediscoverer = None
+    if cfg.rediscovery_enabled:
+        from .rediscovery import PhoneRediscoverer
+
+        rediscoverer = PhoneRediscoverer(
+            mac=ip_keeper.phone_mac, ping_timeout_sec=cfg.ping_timeout_sec
+        )
+        log.info("IP の探し直しを有効にしました (学習済み MAC: %s)",
+                 "あり" if rediscoverer.mac else "まだ無い。ping が通ったときに学習します")
     monitor = Monitor(
         cfg,
         detector,
@@ -190,6 +274,7 @@ def run(cfg: Config, verbose: bool = False) -> int:
         on_arrive_home,
         ip_keeper=ip_keeper,
         on_went_away=music.stop_auto if music is not None else None,
+        rediscoverer=rediscoverer,
     )
     if music is not None and monitor.tracker.state is not None:
         # 再起動時に在宅でも、音楽は勝手に始めない (次の帰宅から)

@@ -44,6 +44,19 @@ startup_settle_sec = 60
 ping_attempts = 3
 ping_timeout_sec = 2
 
+# IP が変わっても MAC アドレスで探し直す (v1.6)。
+# ping が通っている間に iPhone の MAC を学習し (phone_ip.state に保存)、
+# ping が届かなくなったら、その MAC を持つ端末を LAN の中で探して ping 先を直す。
+# iPhone の「プライベートWi-Fiアドレス」がオフか固定でないと、MAC が変わって効かない。
+# rediscovery_after_sec: ping が届かなくなってから探し始めるまでの秒数
+# rediscovery_interval_sec: 見つかるまで繰り返す間隔
+# rediscovery_away_sweep_interval_sec: 不在 (AWAY) の間、サブネット走査を繰り返す間隔
+#   (在宅のはずのときと帰宅通知の直後は、毎回走査する。mDNS の問い合わせは毎回)
+rediscovery_enabled = true
+rediscovery_after_sec = 120
+rediscovery_interval_sec = 180
+rediscovery_away_sweep_interval_sec = 900
+
 # 在宅/不在の状態を残すファイル。Pi の再起動のあとも、前回の状態を引き継ぐ。
 # 眠った iPhone が起動直後に応答しなくても、在宅のまま「帰宅」と判定して喋ることがない。
 # 相対パスは、この設定ファイルのあるフォルダ基準。書かなくても、okaeri.state で使われる。
@@ -158,6 +171,9 @@ music_library_dir = "~/music"
 # 帰宅時に自動で流すか。スペースで切り替えた値は状態ファイルに残る。
 music_autoplay_enabled = true
 
+# 左右チャンネルを混ぜてモノラル再生するか。スペースで切り替えた値は状態ファイルに残る。
+music_mono_enabled = false
+
 # 音楽の音量 (0〜100)。挨拶・朝ブリーフの音量とは別設定。
 music_volume_percent = 80
 
@@ -166,7 +182,9 @@ music_fade_sec = 3.0
 music_start_delay_sec = 2.0
 
 # Muse スペースから音楽 API を呼べる Origin (カンマ区切り)。
-# 通常はこのままでよい。https://*.example.com の形も書ける。
+# Muse アプリ内のスペースは hatch-spaces://<スペースID>.metaaivm.com が
+# Origin になるので、使うスペースの分だけ正確に追加する。
+# 401 が出る場合は、Pi で発行する8桁コードでペアリングする。
 music_allowed_origins = "https://muse.ai,https://*.muse.ai"
 
 # ===== ログ =====

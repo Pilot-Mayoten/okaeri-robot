@@ -129,6 +129,27 @@ class LibraryTest(MusicApiTestBase):
         self.assertEqual(player2.status()["volume_percent"], 55)
         self.assertFalse(player2.status()["autoplay_enabled"])
 
+    def test_mono_toggle_restarts_playback_and_persists(self):
+        player = self.make_player()
+        player.command("play")
+        self.assertNotIn("-m", self.procs[-1].cmd)
+        self.now[0] += 10
+        status = player.command("set_mono", {"mono_enabled": True})
+        self.assertTrue(status["mono_enabled"])
+        self.assertTrue(status["playing"])
+        self.assertIn("-m", self.procs[-1].cmd)
+        self.assertGreaterEqual(status["position_sec"], 10.0)
+        status = player.command("set_mono", {"mono_enabled": False})
+        self.assertFalse(status["mono_enabled"])
+        self.assertNotIn("-m", self.procs[-1].cmd)
+        player.command("set_mono", {"mono_enabled": True})
+        player.shutdown()
+
+        player2 = self.make_player()
+        self.assertTrue(player2.status()["mono_enabled"])
+        with self.assertRaises(ValueError):
+            player2.command("set_mono", {"mono_enabled": "yes"})
+
     def test_select_track_and_previous_restarts_current_after_3_sec(self):
         player = self.make_player()
         player.command("select_track", {"index": 1})
