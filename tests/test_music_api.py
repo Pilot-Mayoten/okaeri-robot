@@ -228,6 +228,14 @@ class ReceiverMusicTest(MusicApiTestBase):
         conn.close()
         return resp.status, json.loads(raw) if raw else {}, dict(resp.getheaders())
 
+    def req_raw(self, method, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, headers=headers or {})
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, raw.decode("utf-8", errors="replace"), dict(resp.getheaders())
+
     def test_origin_allowed_patterns(self):
         allowed = "https://muse.ai,https://*.muse.ai"
         self.assertTrue(origin_allowed("https://muse.ai", allowed))
@@ -276,6 +284,76 @@ class ReceiverMusicTest(MusicApiTestBase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(body["album_id"], "max-roach")
+
+    def test_music_ui_page_and_root_redirect(self):
+        status, html, headers = self.req_raw("GET", "/music")
+        self.assertEqual(status, 200)
+        self.assertIn("おかえりロボ 音楽", html)
+        self.assertTrue(headers["Content-Type"].startswith("text/html"))
+        self.assertIn("connect-src 'self'", headers["Content-Security-Policy"])
+        # 外部リソースを読まない (Pi 配信のみ)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        status, _, headers = self.req_raw("GET", "/")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/music")
+
+    def test_same_origin_page_can_read_and_command(self):
+        # Pi 自身の操作ページ: Origin のホストが Host と一致する
+        origin = f"http://127.0.0.1:{self.port}"
+        headers = {"Origin": origin, "Tailscale-User-Login": "user@example.com"}
+        status, body, _ = self.req("GET", "/okaeri/v1/music/status", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["album_id"], "bill-evans")
+        # 同一オリジンでも POST にはカスタムヘッダが要る (CSRF 対策)
+        status, _, _ = self.req(
+            "POST", "/okaeri/v1/music/command",
+            {"action": "set_volume", "params": {"volume_percent": 41}},
+            headers=headers,
+        )
+        self.assertEqual(status, 401)
+        status, body, _ = self.req(
+            "POST", "/okaeri/v1/music/command",
+            {"action": "set_volume", "params": {"volume_percent": 41}},
+            headers={**headers, "X-Okaeri-Music": "1"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["volume_percent"], 41)
+
+    def test_same_origin_needs_tailnet_identity(self):
+        origin = f"http://127.0.0.1:{self.port}"
+        status, _, _ = self.req(
+            "GET", "/okaeri/v1/music/status", headers={"Origin": origin},
+        )
+        self.assertEqual(status, 401)
+        # Sec-Fetch-Site だけでも、本人情報が無ければ通らない
+        status, _, _ = self.req(
+            "GET", "/okaeri/v1/music/status",
+            headers={"Sec-Fetch-Site": "same-origin"},
+        )
+        self.assertEqual(status, 401)
+
+    def test_same_origin_via_sec_fetch_site(self):
+        # 同一オリジン GET では Origin が付かないブラウザもある
+        status, body, _ = self.req(
+            "GET", "/okaeri/v1/music/status",
+            headers={
+                "Sec-Fetch-Site": "same-origin",
+                "Tailscale-User-Login": "user@example.com",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["album_id"], "bill-evans")
+
+    def test_cross_origin_still_rejected(self):
+        status, _, _ = self.req(
+            "GET", "/okaeri/v1/music/status",
+            headers={
+                "Origin": "https://evil.example",
+                "Tailscale-User-Login": "user@example.com",
+            },
+        )
+        self.assertEqual(status, 401)
 
     def test_pairing_endpoint_issues_token(self):
         code = self.player.create_pairing_code()

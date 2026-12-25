@@ -645,7 +645,17 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(headers.get("Retry-After"), "60")
 
     def test_unknown_paths(self):
-        self.assertEqual(self.req("GET", "/")[0], 404)
+        # ルートは音楽操作ページへリダイレクトする (v1.7)。本文は空なので req は使わない
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            c.request("GET", "/")
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.status, 302)
+            self.assertEqual(r.getheader("Location"), "/music")
+        finally:
+            c.close()
+        self.assertEqual(self.req("GET", "/nope")[0], 404)
         self.assertEqual(self.req("POST", "/okaeri/v1/other", b"x", {"Content-Length": "1"})[0], 404)
 
     def test_token_not_in_logs_even_on_failure(self):

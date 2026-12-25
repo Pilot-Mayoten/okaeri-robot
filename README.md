@@ -712,6 +712,13 @@ Muse の音楽管理スペースからは、再生・一時停止・停止・前
 スペースは Tailscale 経由で Pi の音楽 API (`/okaeri/v1/music/...`) を呼びます。
 初回に認証できない場合は、Pi で次を実行して出た8桁コードをスペースへ入力します。
 
+PC のブラウザでは、スペースからの通信がブラウザのローカルネットワーク制限で
+止まることがあります。その場合は Pi 自身が出す操作ページを使ってください。
+tailnet の端末のブラウザで、Pi の MagicDNS 名の `/music` を開きます
+(例: `https://<Pi の名前>.<tailnet 名>.ts.net/music`)。操作はスペースと同等で、
+ブックマークしておくと次からそのまま開けます。ルート (`/`) を開いても
+`/music` へ案内されます。
+
 ```bash
 python3 -m okaeri --music-pair-code  # 10分有効。コードは人に見せない
 ```
@@ -751,4 +758,5 @@ python3 -m unittest discover -s tests -t .
 - `okaeri/brief.py`: 朝ブリーフ (v1.1) の受け付けと再生の判断 (HOME・期限・再生済み・音量ランプ)。HTTP を知らない
 - `okaeri/receiver.py`: 朝ブリーフ・帰宅通知・音楽管理の受け口 (127.0.0.1 だけで待ち受ける HTTP)
 - `okaeri/music.py`: 音楽の自動再生と管理 (v1.4/v1.5)。アルバム一覧・再生位置保存・発声優先の一時停止・CLI/API 連携・ペアリング
+- `okaeri/music_ui.py`: Pi 自身が出す音楽操作ページ (v1.7)。外部リソースなしの埋め込み HTML
 - `okaeri/app.py`: 監視ループ。帰宅時の処理は `on_arrive_home()` にまとめてあり、v2 の赤外線操作はここに足します

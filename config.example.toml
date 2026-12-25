@@ -182,6 +182,7 @@ music_fade_sec = 3.0
 music_start_delay_sec = 2.0
 
 # Muse スペースから音楽 API を呼べる Origin (カンマ区切り)。
+# Pi 自身の操作ページ (/music) は同一オリジンなので、ここへの追加は要らない。
 # Muse アプリ内のスペースは hatch-spaces://<スペースID>.metaaivm.com が
 # Origin になるので、使うスペースの分だけ正確に追加する。
 # 401 が出る場合は、Pi で発行する8桁コードでペアリングする。

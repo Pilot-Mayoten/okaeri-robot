@@ -12,9 +12,11 @@
   GET  /okaeri/v1/music/library  アルバムと曲の一覧 (v1.5)
   POST /okaeri/v1/music/command  音楽の操作 {"action": "play", "params": {...}} (v1.5)
   POST /okaeri/v1/music/pair     スペース初回接続のペアリング {"code": "12345678"} (v1.5)
+  GET  /music                    Pi 自身が出す音楽操作ページ (v1.7)
 
 音楽 API の認証は、Muse 用 brief_token、ペアリング済みトークン、または
-許可 Origin + tailscale serve が付ける Tailscale ユーザー情報のどれか。
+許可 Origin (Pi 自身の操作ページからの同一オリジンも含む) +
+tailscale serve が付ける Tailscale ユーザー情報のどれか。
 ブラウザからの POST には X-Okaeri-Music: 1 も必要 (CSRF 対策)。
 """
 
@@ -31,6 +33,7 @@ from urllib.parse import urlsplit
 
 from .brief import BriefService, RequestError, looks_like_mp3, parse_meta
 from .config import Config
+from .music_ui import MUSIC_UI_HTML
 
 log = logging.getLogger("okaeri")
 
@@ -45,6 +48,7 @@ MUSIC_COMMAND_PATH = "/okaeri/v1/music/command"
 MUSIC_PAIR_PATH = "/okaeri/v1/music/pair"
 MUSIC_PATHS = {MUSIC_STATUS_PATH, MUSIC_LIBRARY_PATH, MUSIC_COMMAND_PATH, MUSIC_PAIR_PATH}
 MUSIC_MAX_BODY = 16384
+MUSIC_UI_PATH = "/music"
 STATUS_RE = re.compile(r"^/okaeri/v1/brief/(\d{4}-\d{2}-\d{2})$")
 
 
@@ -146,6 +150,32 @@ def make_handler(
                 self.send_header(k, v)
             self.end_headers()
 
+        def _send_html(self, status: int, html: str) -> None:
+            data = html.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            # ページ自身の埋め込み CSS / JS と同一オリジンの API だけを許可する
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; connect-src 'self'; "
+                "base-uri 'none'; form-action 'none'",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _redirect(self, location: str) -> None:
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
         def _authorized(self, expected: bytes | None = None) -> bool:
             expected = token_bytes if expected is None else expected
             scheme, _, value = self.headers.get("Authorization", "").partition(" ")
@@ -174,6 +204,49 @@ def make_handler(
                 "Vary": "Origin",
             }
 
+        def _same_origin_request(self) -> bool:
+            """Pi 自身の操作ページ (/music) からの同一オリジン通信か。
+
+            Origin のホストが Host と一致するか、ブラウザが付ける
+            Sec-Fetch-Site: same-origin か、Referer のホストが Host と一致すれば
+            同一オリジンとみなす。ホスト名は設定に書かず、届いた Host と比べるだけ
+            なので、tailnet 名が変わってもそのまま使える。他サイトからの通信は
+            Origin が Host と一致しないので、ここでは通らない (CSRF 対策は
+            POST の X-Okaeri-Music ヘッダと合わせて従来どおり)。
+            """
+            host = self.headers.get("Host", "").strip().lower()
+            if not host:
+                return False
+            try:
+                host_parsed = urlsplit("//" + host)
+                host_name = host_parsed.hostname
+                host_port = host_parsed.port
+            except ValueError:
+                return False
+            if not host_name:
+                return False
+            if self.headers.get("Sec-Fetch-Site", "").strip().lower() == "same-origin":
+                return True
+            for header in ("Origin", "Referer"):
+                value = self.headers.get(header, "").strip()
+                if not value:
+                    continue
+                try:
+                    parsed = urlsplit(value)
+                    port = parsed.port
+                except ValueError:
+                    continue
+                if parsed.scheme not in ("https", "http") or not parsed.hostname:
+                    continue
+                if parsed.hostname.lower() != host_name:
+                    continue
+                # ポートは、省略時は scheme の既定ポートとして比べる
+                origin_port = port if port is not None else (443 if parsed.scheme == "https" else 80)
+                expected_port = host_port if host_port is not None else origin_port
+                if origin_port == expected_port:
+                    return True
+            return False
+
         def _music_authorized(self, *, post: bool = False) -> bool:
             if music is None:
                 return False
@@ -187,7 +260,7 @@ def make_handler(
                 or self.headers.get("Tailscale-User-Name", "").strip()
             )
             ok = False
-            if origin_allowed(origin, music_allowed_origins):
+            if origin_allowed(origin, music_allowed_origins) or self._same_origin_request():
                 if not post or self.headers.get("X-Okaeri-Music", "") == "1":
                     if bearer and music.verify_token(bearer):
                         ok = True
@@ -224,6 +297,12 @@ def make_handler(
         def do_GET(self) -> None:
             try:
                 path = urlsplit(self.path).path
+                if path == "/":
+                    return self._redirect(MUSIC_UI_PATH)
+                if path in (MUSIC_UI_PATH, MUSIC_UI_PATH + "/"):
+                    # ページ自体に秘密は無い (API 側で認証する)。tailnet の外からは
+                    # tailscale serve の時点で届かない
+                    return self._send_html(200, MUSIC_UI_HTML)
                 if path == HEALTH_PATH:
                     return self._send(200, {"ok": True})
                 if path in (MUSIC_STATUS_PATH, MUSIC_LIBRARY_PATH):
